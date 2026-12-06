@@ -33,7 +33,7 @@ namespace DLS.Simulation
 		const int LargeChipMinNands = 16;
 		const int MaxLutOutputBits = 32;
 		const int MaxLutPins = 16;
-		const int MaxDLatchNands = 12;
+		const int MaxDLatchNands = 14;
 		const int GatedFanoutThreshold = 16;      // gate data/store signals fanning out to >= 16 DLatch/And/TriState nodes
 
 		const byte FlagHasBackEdgeIn = 1 << 0;
@@ -2066,8 +2066,11 @@ namespace DLS.Simulation
 						}
 					}
 
-					// Only apply symmetric cycle tie-breaking between pure combinational nodes (e.g. raw NAND SR latches, ring oscillators).
-					// Never swap sequential state elements against Stage 2 combinational feedback (preserves OrderSequentialScc atomicity).
+					// Only apply symmetric runtime cycle tie-breaking on mutual 2-node combinational pairs
+					// (e.g. raw cross-coupled NAND/NOR SR latches). Multi-node cycles (e.g. OR+NOT latches,
+					// 6-NAND loops) are already ordered in forward Kahn flow from a random seed node; swapping
+					// non-mutual back-edges across long loops can inject period-3 standing-wave oscillations.
+					// Never swap sequential state elements against Stage 2 combinational feedback.
 					bool isStateNode = tn.Op is OpCode.DLatch or OpCode.Ram8Bit or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayRGB;
 					if (!isStateNode)
 					{
@@ -2080,7 +2083,18 @@ namespace DLS.Simulation
 								if (prodOp is OpCode.DLatch or OpCode.Ram8Bit or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayRGB)
 									continue;
 								fn.Flags |= FlagHasBackEdgeIn;
-								if (cyclePartner[n] < 0) cyclePartner[n] = prod;
+								if (cyclePartner[n] < 0)
+								{
+									int[] pIns = orderedTemp[prod].InputSignals;
+									for (int m = 0; m < pIns.Length; m++)
+									{
+										if (newSigProducer[pIns[m]] == n)
+										{
+											cyclePartner[n] = prod;
+											break;
+										}
+									}
+								}
 							}
 						}
 					}
@@ -2360,33 +2374,26 @@ namespace DLS.Simulation
 
 						if (!hasStateNodes)
 						{
-							// Pure combinational cycle (e.g. raw NAND SR latch or ring oscillator):
-							// rotate non-bus nodes to preserve randomized tie-breaking, bus multi-drivers last.
-							nonBusBuf.Clear();
-							busBuf.Clear();
-							for (int k = 0; k < count; k++)
+							// Pure combinational cycle (e.g. raw NAND/NOR/OR+NOT SR/D latch, 6-NAND DFF, or ring oscillator):
+							// Tarjan pops cycles in REVERSE edge order, which creates (k - 1) back-edges and causes multi-node
+							// even-inversion latches (like OR+NOT or raw NAND NOR latches) to trap standing-wave oscillations
+							// for hundreds of ticks at power-on. Use forward Kahn flow starting from a random non-bus node
+							// (matching original DLS ChooseNextSubChip) so latches settle in 1 tick with 50/50 random state
+							// while odd-inversion ring oscillators continue to oscillate cleanly.
+							if (count == 2)
 							{
-								int u = sccNodes[start + k];
-								if ((tempNodes[u].Flags & FlagIsBusMultiDriver) != 0) busBuf.Add(u);
-								else nonBusBuf.Add(u);
+								int u0 = sccNodes[start];
+								int u1 = sccNodes[start + 1];
+								bool b0 = (tempNodes[u0].Flags & FlagIsBusMultiDriver) != 0;
+								bool b1 = (tempNodes[u1].Flags & FlagIsBusMultiDriver) != 0;
+								if (b0 && !b1) { oldToNew[u1] = assigned++; oldToNew[u0] = assigned++; }
+								else if (b1 && !b0) { oldToNew[u0] = assigned++; oldToNew[u1] = assigned++; }
+								else if ((Simulator.NextRandomUInt() & 1u) != 0) { oldToNew[u1] = assigned++; oldToNew[u0] = assigned++; }
+								else { oldToNew[u0] = assigned++; oldToNew[u1] = assigned++; }
 							}
-
-							if (nonBusBuf.Count > 1)
+							else
 							{
-								int rot = (int)(Simulator.NextRandomUInt() % (uint)nonBusBuf.Count);
-								for (int k = 0; k < nonBusBuf.Count; k++)
-								{
-									oldToNew[nonBusBuf[(rot + k) % nonBusBuf.Count]] = assigned++;
-								}
-							}
-							else if (nonBusBuf.Count == 1)
-							{
-								oldToNew[nonBusBuf[0]] = assigned++;
-							}
-
-							for (int k = 0; k < busBuf.Count; k++)
-							{
-								oldToNew[busBuf[k]] = assigned++;
+								OrderCombinationalScc(sccNodes, start, count, sigProducer, oldToNew, ref assigned);
 							}
 						}
 						else
@@ -2404,6 +2411,150 @@ namespace DLS.Simulation
 				}
 
 				return oldToNew;
+			}
+
+			void OrderCombinationalScc(int[] sccNodes, int start, int count, int[] sigProducer, int[] oldToNew, ref int assigned)
+			{
+				// Map node index -> local index [0..count-1] (linear scan for tiny latch SCCs avoids Dictionary allocs)
+				Dictionary<int, int> localIdx = count > 16 ? new Dictionary<int, int>(count) : null;
+				if (localIdx != null)
+				{
+					for (int k = 0; k < count; k++) localIdx[sccNodes[start + k]] = k;
+				}
+
+				int[] inDeg = new int[count];
+				int[] origInDeg = new int[count];
+				bool[] emitted = new bool[count];
+				List<int>[] outAdj = new List<int>[count];
+
+				for (int dstLocal = 0; dstLocal < count; dstLocal++)
+				{
+					int dstNode = sccNodes[start + dstLocal];
+					int[] ins = tempNodes[dstNode].InputSignals;
+					for (int e = 0; e < ins.Length; e++)
+					{
+						int prod = sigProducer[ins[e]];
+						if (prod < 0 || prod == dstNode) continue;
+
+						int srcLocal = -1;
+						if (localIdx != null)
+						{
+							if (!localIdx.TryGetValue(prod, out srcLocal)) continue;
+						}
+						else
+						{
+							for (int k = 0; k < count; k++)
+							{
+								if (sccNodes[start + k] == prod) { srcLocal = k; break; }
+							}
+							if (srcLocal < 0) continue;
+						}
+
+						List<int> list = outAdj[srcLocal];
+						if (list == null)
+						{
+							list = new List<int>(4);
+							outAdj[srcLocal] = list;
+						}
+						list.Add(dstLocal);
+						inDeg[dstLocal]++;
+						origInDeg[dstLocal]++;
+					}
+				}
+
+				int[] ready = new int[count];
+				int rHead = 0, rTail = 0;
+				int[] readyBus = new int[count];
+				int bHead = 0, bTail = 0;
+
+				for (int lk = 0; lk < count; lk++)
+				{
+					if (inDeg[lk] == 0)
+					{
+						if ((tempNodes[sccNodes[start + lk]].Flags & FlagIsBusMultiDriver) != 0) readyBus[bTail++] = lk;
+						else ready[rTail++] = lk;
+					}
+				}
+
+				int done = 0;
+				while (done < count)
+				{
+					int cur;
+					if (rHead < rTail) cur = ready[rHead++];
+					else if (bHead < bTail) cur = readyBus[bHead++];
+					else
+					{
+						// Break cycle at a random symmetric best non-bus node:
+						//   1. Non-bus before bus multi-driver
+						//   2. Lowest remaining in-degree
+						//   3. Prefer nodes feeding an already partially-satisfied fan-in (e.g. Merge node)
+						//   4. Highest remaining out-degree (e.g. Split node, so all parallel lanes advance in lockstep)
+						//   5. Random starting offset breaks all symmetric latch ties 50/50
+						int startOff = (int)(Simulator.NextRandomUInt() % (uint)count);
+						int best = -1;
+						int bestBus = 2;
+						int bestDeg = int.MaxValue;
+						int bestPartial = 2;
+						int bestOut = -1;
+
+						for (int i = 0; i < count; i++)
+						{
+							int lk = (startOff + i) % count;
+							if (emitted[lk]) continue;
+
+							int bus = (tempNodes[sccNodes[start + lk]].Flags & FlagIsBusMultiDriver) != 0 ? 1 : 0;
+							if (bus > bestBus) continue;
+
+							int d = inDeg[lk];
+							if (bus == bestBus && d > bestDeg) continue;
+
+							int partial = 1;
+							int od = 0;
+							List<int> lkOuts = outAdj[lk];
+							if (lkOuts != null)
+							{
+								for (int j = 0; j < lkOuts.Count; j++)
+								{
+									int nx = lkOuts[j];
+									if (!emitted[nx])
+									{
+										od++;
+										if (inDeg[nx] < origInDeg[nx]) partial = 0;
+									}
+								}
+							}
+							if (bus == bestBus && d == bestDeg && partial > bestPartial) continue;
+							if (bus == bestBus && d == bestDeg && partial == bestPartial && od <= bestOut) continue;
+
+							best = lk;
+							bestBus = bus;
+							bestDeg = d;
+							bestPartial = partial;
+							bestOut = od;
+						}
+						cur = best;
+					}
+
+					if (emitted[cur]) continue;
+					emitted[cur] = true;
+					done++;
+					oldToNew[sccNodes[start + cur]] = assigned++;
+
+					List<int> outs = outAdj[cur];
+					if (outs != null)
+					{
+						for (int j = 0; j < outs.Count; j++)
+						{
+							int nxt = outs[j];
+							if (emitted[nxt]) continue;
+							if (--inDeg[nxt] == 0)
+							{
+								if ((tempNodes[sccNodes[start + nxt]].Flags & FlagIsBusMultiDriver) != 0) readyBus[bTail++] = nxt;
+								else ready[rTail++] = nxt;
+							}
+						}
+					}
+				}
 			}
 
 			void OrderSequentialScc(int[] sccNodes, int start, int count, int[] sigProducer, int[] oldToNew, ref int assigned, List<int> stateBuf, List<int> combBuf)
@@ -2438,6 +2589,7 @@ namespace DLS.Simulation
 					if (m == 0) return;
 
 					int[] inDeg = new int[count];
+					int[] origInDeg = new int[count];
 					bool[] inSub = new bool[count];
 					bool[] emitted = new bool[count];
 					List<int>[] outAdj = new List<int>[count];
@@ -2463,6 +2615,7 @@ namespace DLS.Simulation
 								}
 								list.Add(dstLocal);
 								inDeg[dstLocal]++;
+								origInDeg[dstLocal]++;
 							}
 						}
 					}
@@ -2490,16 +2643,44 @@ namespace DLS.Simulation
 						else if (readyBus != null && readyBus.Count > 0) cur = readyBus.Dequeue();
 						else
 						{
-							// Break any remaining sub-cycle (e.g. raw NAND SR latch inside a CPU) at lowest remaining in-degree
+							// Break any remaining sub-cycle (e.g. raw NAND/NOR/vectorized latch inside a CPU/RAM)
+							// using the same lockstep forward-Kahn tie-breaker (bus last, min inDeg, partial fan-in, max outDeg)
+							int randOff = pushBusLast ? (int)(Simulator.NextRandomUInt() % (uint)m) : scanPos;
 							int best = -1;
+							int bestBus = 2;
 							int bestDeg = int.MaxValue;
+							int bestPartial = 2;
+							int bestOut = -1;
 							for (int i = 0; i < m; i++)
 							{
-								int lk = subset[(scanPos + i) % m];
+								int lk = subset[(randOff + i) % m];
 								if (emitted[lk]) continue;
-								bool isBus = pushBusLast && (tempNodes[sccNodes[start + lk]].Flags & FlagIsBusMultiDriver) != 0;
-								int d = inDeg[lk] + (isBus ? 100000 : 0);
-								if (d < bestDeg) { bestDeg = d; best = lk; }
+								int bus = (pushBusLast && (tempNodes[sccNodes[start + lk]].Flags & FlagIsBusMultiDriver) != 0) ? 1 : 0;
+								if (bus > bestBus) continue;
+								int d = inDeg[lk];
+								if (bus == bestBus && d > bestDeg) continue;
+								int partial = 1;
+								int od = 0;
+								List<int> lkOuts = outAdj[lk];
+								if (lkOuts != null)
+								{
+									for (int j = 0; j < lkOuts.Count; j++)
+									{
+										int nx = lkOuts[j];
+										if (!emitted[nx])
+										{
+											od++;
+											if (inDeg[nx] < origInDeg[nx]) partial = 0;
+										}
+									}
+								}
+								if (bus == bestBus && d == bestDeg && partial > bestPartial) continue;
+								if (bus == bestBus && d == bestDeg && partial == bestPartial && od <= bestOut) continue;
+								best = lk;
+								bestBus = bus;
+								bestDeg = d;
+								bestPartial = partial;
+								bestOut = od;
 							}
 							scanPos = (scanPos + 1) % m;
 							cur = best;
