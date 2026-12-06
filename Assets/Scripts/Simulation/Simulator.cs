@@ -13,7 +13,7 @@ namespace DLS.Simulation
 		public static readonly Random rng = new();
 		static readonly Stopwatch stopwatch = Stopwatch.StartNew();
 		public static int stepsPerClockTransition;
-		public static int simulationFrame;
+		public static long simulationFrame;
 		static uint pcg_rngState = InitPcgSeed();
 
 		// When sim is first built, or whenever modified, it needs to rebuild the compiled flat netlist
@@ -38,6 +38,7 @@ namespace DLS.Simulation
 
 		// Modifications to the sim are made from the main thread, but only applied on the sim thread to avoid conflicts
 		static readonly ConcurrentQueue<SimModifyCommand> modificationQueue = new();
+		internal static bool HasPendingModifications => !modificationQueue.IsEmpty;
 
 		static uint InitPcgSeed()
 		{
@@ -54,13 +55,23 @@ namespace DLS.Simulation
 		{
 			if (rootSimChip != prevRootSimChip || needsOrderPass || compiledNetlist == null || compiledNetlist.RootChip != rootSimChip)
 			{
+				int nodeHint = 0;
+				int sigHint = 0;
 				// Preserve live latch/register states if switching away from an active chip or externally flagged for reorder
-				if (compiledNetlist != null && !netlistFlushed)
+				if (compiledNetlist != null)
 				{
-					compiledNetlist.FlushAllSignalsToSimChips();
+					if (!netlistFlushed)
+					{
+						compiledNetlist.FlushAllSignalsToSimChips();
+					}
+					if (compiledNetlist.RootChip == rootSimChip)
+					{
+						nodeHint = compiledNetlist.NodeCount;
+						sigHint = compiledNetlist.SignalCount;
+					}
 				}
 
-				SimCompiledNetlist next = SimCompiledNetlist.Compile(rootSimChip);
+				SimCompiledNetlist next = SimCompiledNetlist.Compile(rootSimChip, nodeHint, sigHint);
 				lock (netlistSyncLock)
 				{
 					compiledNetlist = next;
@@ -137,7 +148,7 @@ namespace DLS.Simulation
 			bool trackAudio = audioState != null && (netlist.HasBuzzers || audioState.HasActiveOrSmoothing);
 			if (trackAudio) audioState.InitFrame();
 
-			canDynamicReorderThisFrame = simulationFrame % 100 == 0;
+			canDynamicReorderThisFrame = simulationFrame % 100L == 0L;
 			simulationFrame++;
 
 			SyncPlayerInputPins(netlist, rootSimChip, inputPins);
@@ -147,8 +158,9 @@ namespace DLS.Simulation
 			if (trackAudio) UpdateAudioState();
 		}
 
-		// Execute multiple simulation steps in a tight batch (amortizes input sync, key snapshot, and audio timing)
-		public static int RunSimulationBatch(SimChip rootSimChip, DevPinInstance[] inputPins, SimAudio audioState, int stepCount)
+		// Execute multiple simulation steps in a tight batch (amortizes input sync, key snapshot, and audio timing).
+		// Pass a non-zero Stopwatch deadlineTimestamp to cap wall-clock latency per call for responsive UI/edits.
+		public static int RunSimulationBatch(SimChip rootSimChip, DevPinInstance[] inputPins, SimAudio audioState, int stepCount, long deadlineTimestamp = 0)
 		{
 			if (stepCount <= 1)
 			{
@@ -166,10 +178,10 @@ namespace DLS.Simulation
 			SyncPlayerInputPins(netlist, rootSimChip, inputPins);
 			ulong keyMask = SimKeyboardHelper.CurrentMask;
 
-			int frame = simulationFrame;
-			int executed = netlist.StepBatch(ref frame, stepsPerClockTransition, keyMask, audioState, stepCount);
+			long frame = simulationFrame;
+			int executed = netlist.StepBatch(ref frame, stepsPerClockTransition, keyMask, audioState, stepCount, deadlineTimestamp);
 			simulationFrame = frame;
-			canDynamicReorderThisFrame = (frame % 100) == 0;
+			canDynamicReorderThisFrame = (frame % 100L) == 0L;
 
 			if (trackAudio) UpdateAudioState();
 			return executed;
@@ -254,7 +266,7 @@ namespace DLS.Simulation
 				}
 				case ChipType.Clock:
 				{
-					bool high = stepsPerClockTransition != 0 && ((simulationFrame / stepsPerClockTransition) & 1) == 0;
+					bool high = stepsPerClockTransition > 0 && ((simulationFrame / stepsPerClockTransition) & 1L) == 0L;
 					chip.OutputPins[0].State = high ? PinState.LogicHigh : PinState.LogicLow;
 					break;
 				}
@@ -586,7 +598,7 @@ namespace DLS.Simulation
 		}
 
 		// Note: this should only be called from the sim thread
-		public static void ApplyModifications()
+		public static bool ApplyModifications()
 		{
 			bool anyApplied = false;
 
@@ -632,6 +644,8 @@ namespace DLS.Simulation
 			{
 				cachedInputPinsNetlist = null;
 			}
+
+			return anyApplied;
 		}
 
 		public static void Reset()

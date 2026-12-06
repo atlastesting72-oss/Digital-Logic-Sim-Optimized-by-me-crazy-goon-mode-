@@ -87,7 +87,7 @@ Shader "Vis/Draw"
             v2f vert(appdata v, uint instanceID : SV_InstanceID)
             {
                 ShapeData instance = InstanceData[instanceID + InstanceOffset];
-                v2f o;
+                v2f o = (v2f)0;
                 o.shapeType = instance.type;
                 o.maskMinMax = instance.maskMinMax;
                 o.col = instance.col;

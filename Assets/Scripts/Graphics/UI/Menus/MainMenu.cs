@@ -73,7 +73,7 @@ namespace DLS.Graphics
 		static int selectedProjectIndex;
 
 		static readonly string authorString = "Created by: Sebastian Lague";
-		static readonly string versionString = $"Version: {Main.DLSVersion} ({Main.LastUpdatedString})";
+		static readonly string versionString = $"Version: {Main.DLSVersion} ({Main.LastUpdatedString}) [Optimized]";
 		static string SelectedProjectName => allProjectDescriptions[selectedProjectIndex].ProjectName;
 
 		static string FormatButtonString(string s) => capitalize ? s.ToUpper() : s;
@@ -88,8 +88,8 @@ namespace DLS.Graphics
 			}
 
 			UI.DrawFullscreenPanel(ColHelper.MakeCol255(47, 47, 53));
-			const string title = "DIGITAL LOGIC SIM";
-			const float titleFontSize = 11.5f;
+			const string title = "LOGIC SIM OPTIMIZED";
+			const float titleFontSize = 10.5f;
 			const float titleHeight = 24;
 			const float shaddowOffset = -0.33f;
 			Color shadowCol = ColHelper.MakeCol255(87, 94, 230);

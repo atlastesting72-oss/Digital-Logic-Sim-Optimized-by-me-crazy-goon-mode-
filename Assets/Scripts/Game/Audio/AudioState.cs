@@ -83,8 +83,9 @@ public class AudioState
 		maxRaw = 0f;
 		maxProcessed = 0f;
 
+		if (data == null || numChannels <= 0 || sampleRate <= 0) return;
 		int sampleFrames = data.Length / numChannels;
-		if (sampleFrames <= 0 || sampleRate <= 0) return;
+		if (sampleFrames <= 0) return;
 
 		double dt = 1.0 / sampleRate;
 		double startTime = audioTime;

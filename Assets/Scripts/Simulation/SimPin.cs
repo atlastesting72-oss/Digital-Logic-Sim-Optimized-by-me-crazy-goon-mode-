@@ -14,7 +14,7 @@ namespace DLS.Simulation
 		public SimPin[] ConnectedTargetPins = Array.Empty<SimPin>();
 
 		// Simulation frame index on which pin last received an input
-		public int lastUpdatedFrameIndex;
+		public long lastUpdatedFrameIndex;
 
 		// Address of pin from where this pin last received its input
 		public int latestSourceID;
@@ -85,7 +85,7 @@ namespace DLS.Simulation
 				return;
 			}
 
-			int simFrame = Simulator.simulationFrame;
+			long simFrame = Simulator.simulationFrame;
 			// If this is the first input of the frame, reset the received inputs counter to zero
 			if (lastUpdatedFrameIndex != simFrame)
 			{

@@ -67,7 +67,7 @@ jobs:
           unityVersion: 6000.0.46f1
           customImage: ${{ inputs.backend == 'mono' && 'unityci/editor:ubuntu-6000.0.46f1-base-3.2.2' || 'unityci/editor:ubuntu-6000.0.46f1-linux-il2cpp-3.2.2' }}
           targetPlatform: StandaloneLinux64
-          buildName: Digital-Logic-Sim
+          buildName: Logic-Sim-Optimized
           buildsPath: build
           allowDirtyBuild: true
 
@@ -90,20 +90,20 @@ jobs:
           # Drop huge Unity-generated debug folders not needed to run the player
           rm -rf "$BUILD_DIR"/*_BackUpThisFolder_ButDontShipItWithYourGame \
                  "$BUILD_DIR"/*_BurstDebugInformation_DoNotShip
-          for bin in "$BUILD_DIR/Digital-Logic-Sim" "$BUILD_DIR/Digital-Logic-Sim.x86_64"; do
+          for bin in "$BUILD_DIR/Logic-Sim-Optimized" "$BUILD_DIR/Logic-Sim-Optimized.x86_64"; do
             if [ -f "$bin" ]; then
               chmod +x "$bin"
             fi
           done
-          OUT_FILE="Digital-Logic-Sim-Linux-x86_64-${{ inputs.backend || 'il2cpp' }}.tar.gz"
+          OUT_FILE="Logic-Sim-Optimized-Linux-x86_64-${{ inputs.backend || 'il2cpp' }}.tar.gz"
           tar -czf "$OUT_FILE" -C "$BUILD_DIR" .
           ls -lh "$OUT_FILE"
 
       - name: Upload Linux build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Digital-Logic-Sim-Linux-x86_64-${{ inputs.backend || 'il2cpp' }}
-          path: Digital-Logic-Sim-Linux-x86_64-*.tar.gz
+          name: Logic-Sim-Optimized-Linux-x86_64-${{ inputs.backend || 'il2cpp' }}
+          path: Logic-Sim-Optimized-Linux-x86_64-*.tar.gz
           retention-days: 30
 
       - name: Save Unity Library cache

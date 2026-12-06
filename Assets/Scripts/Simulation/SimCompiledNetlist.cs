@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using DLS.Description;
 
@@ -326,6 +327,7 @@ namespace DLS.Simulation
 			dirtyL2 = new ulong[l2Len];
 			nextDirtyBits = new ulong[l0Len];
 			nextDirtyList = new int[NodeCount];
+			raceSwapSeed = Simulator.NextRandomUInt();
 
 			ScheduleAllNow();
 		}
@@ -508,9 +510,9 @@ namespace DLS.Simulation
 		}
 
 		// Execute one simulation tick. Assumes simulationFrame has already been incremented by caller.
-		public void StepOneTick(int simFrame, int stepsPerClockTransition, ulong keyMask, SimAudio audioState, bool registerAudio)
+		public void StepOneTick(long simFrame, int stepsPerClockTransition, ulong keyMask, SimAudio audioState, bool registerAudio)
 		{
-			if ((simFrame % 100) == 0)
+			if ((simFrame % 100L) == 0L)
 			{
 				raceSwapSeed = Simulator.NextRandomUInt();
 			}
@@ -522,7 +524,7 @@ namespace DLS.Simulation
 			int[] clocks = clockNodes;
 			if (clocks.Length > 0)
 			{
-				uint clockVal = (stepsPerClockTransition != 0 && ((simFrame / stepsPerClockTransition) & 1) == 0) ? 1u : 0u;
+				uint clockVal = (stepsPerClockTransition > 0 && ((simFrame / stepsPerClockTransition) & 1L) == 0L) ? 1u : 0u;
 				if (clockVal != lastClockOutput)
 				{
 					lastClockOutput = clockVal;
@@ -574,7 +576,8 @@ namespace DLS.Simulation
 		}
 
 		// Execute a batch of ticks with exact quiescent fast-forwarding between clock transitions.
-		public int StepBatch(ref int simFrame, int stepsPerClockTransition, ulong keyMask, SimAudio audioState, int count)
+		// Optional deadlineTimestamp (Stopwatch ticks; 0 = unlimited) bounds wall-clock latency for responsive UI/edits.
+		public int StepBatch(ref long simFrame, int stepsPerClockTransition, ulong keyMask, SimAudio audioState, int count, long deadlineTimestamp = 0)
 		{
 			if (count <= 0) return 0;
 
@@ -586,10 +589,12 @@ namespace DLS.Simulation
 			}
 
 			int remaining = count;
+			int executed = 0;
+			int activeTicksSinceCheck = 0;
 			bool hasClocks = clockNodes.Length > 0;
 			bool hasBuzzers = buzzers.Length > 0 && audioState != null;
 			uint expectedClock = hasClocks
-				? ((stepsPerClockTransition != 0 && (((simFrame + 1) / stepsPerClockTransition) & 1) == 0) ? 1u : 0u)
+				? ((stepsPerClockTransition > 0 && (((simFrame + 1L) / stepsPerClockTransition) & 1L) == 0L) ? 1u : 0u)
 				: 0u;
 
 			while (remaining > 0)
@@ -600,29 +605,33 @@ namespace DLS.Simulation
 					{
 						if (!hasClocks || lastClockOutput == 0u)
 						{
-							int oldFrame = simFrame;
+							long oldFrame = simFrame;
 							simFrame += remaining;
-							if ((oldFrame / 100) != (simFrame / 100)) raceSwapSeed = Simulator.NextRandomUInt();
+							executed += remaining;
+							if ((oldFrame / 100L) != (simFrame / 100L)) raceSwapSeed = Simulator.NextRandomUInt();
 							if (hasBuzzers) RegisterBuzzersOnce(audioState);
-							return count;
+							return executed;
 						}
 					}
 					else if (lastClockOutput == expectedClock)
 					{
-						int nextFrame = simFrame + 1;
-						int mod = nextFrame % stepsPerClockTransition;
-						int ticksUntilEdge = stepsPerClockTransition - mod;
+						long nextFrame = simFrame + 1L;
+						long period = stepsPerClockTransition;
+						long mod = nextFrame % period;
+						if (mod < 0) mod += period;
+						long ticksUntilEdge = period - mod;
 						if (ticksUntilEdge > 0)
 						{
-							int skip = ticksUntilEdge < remaining ? ticksUntilEdge : remaining;
-							int oldFrame = simFrame;
+							int skip = ticksUntilEdge < remaining ? (int)ticksUntilEdge : remaining;
+							long oldFrame = simFrame;
 							simFrame += skip;
-							if ((oldFrame / 100) != (simFrame / 100)) raceSwapSeed = Simulator.NextRandomUInt();
+							if ((oldFrame / 100L) != (simFrame / 100L)) raceSwapSeed = Simulator.NextRandomUInt();
 							remaining -= skip;
+							executed += skip;
 							if (remaining == 0)
 							{
 								if (hasBuzzers) RegisterBuzzersOnce(audioState);
-								return count;
+								return executed;
 							}
 						}
 					}
@@ -631,15 +640,24 @@ namespace DLS.Simulation
 				simFrame++;
 				StepOneTick(simFrame, stepsPerClockTransition, keyMask, audioState, false);
 				remaining--;
+				executed++;
+
+				if (deadlineTimestamp != 0 && remaining > 0 && (++activeTicksSinceCheck & 15) == 0)
+				{
+					if (Simulator.HasPendingModifications || Stopwatch.GetTimestamp() >= deadlineTimestamp)
+					{
+						break;
+					}
+				}
 
 				if (hasClocks && remaining > 0)
 				{
-					expectedClock = (stepsPerClockTransition != 0 && (((simFrame + 1) / stepsPerClockTransition) & 1) == 0) ? 1u : 0u;
+					expectedClock = (stepsPerClockTransition > 0 && (((simFrame + 1L) / stepsPerClockTransition) & 1L) == 0L) ? 1u : 0u;
 				}
 			}
 
 			if (hasBuzzers) RegisterBuzzersOnce(audioState);
-			return count;
+			return executed;
 		}
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -655,7 +673,7 @@ namespace DLS.Simulation
 			}
 		}
 
-		void DrainDirtyBitset(int stepsPerClockTransition, int simFrame, ulong keyMask)
+		void DrainDirtyBitset(int stepsPerClockTransition, long simFrame, ulong keyMask)
 		{
 			ulong[] l0 = dirtyL0;
 			ulong[] l1 = dirtyL1;
@@ -699,7 +717,11 @@ namespace DLS.Simulation
 					int partner = partners[nodeIdx];
 					if (partner > nodeIdx && IsScheduledNow(partner))
 					{
-						uint hash = ((uint)nodeIdx * 2654435761u) ^ swapSeed;
+						// Full avalanche mix so even-strided repeated latch cells get independent 50/50 tie-breaks from tick 1
+						uint hash = ((uint)nodeIdx * 0x9E3779B1u) ^ swapSeed;
+						hash ^= hash >> 16;
+						hash *= 0x85EBCA6Bu;
+						hash ^= hash >> 13;
 						if ((hash & 1u) != 0)
 						{
 							ClearScheduledNow(partner);
@@ -715,7 +737,7 @@ namespace DLS.Simulation
 		}
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		void EvaluateNode(int nodeIdx, int currentFrontier, int alreadyRanNode, int stepsPerClockTransition, int simFrame, ulong keyMask)
+		void EvaluateNode(int nodeIdx, int currentFrontier, int alreadyRanNode, int stepsPerClockTransition, long simFrame, ulong keyMask)
 		{
 			ref FlatNode node = ref nodes[nodeIdx];
 			uint[] sigs = signals;
@@ -875,7 +897,7 @@ namespace DLS.Simulation
 					break;
 				}
 				case OpCode.Clock:
-					newVal = (stepsPerClockTransition != 0 && ((simFrame / stepsPerClockTransition) & 1) == 0) ? 1u : 0u;
+					newVal = (stepsPerClockTransition > 0 && ((simFrame / stepsPerClockTransition) & 1L) == 0L) ? 1u : 0u;
 					lastClockOutput = newVal;
 					break;
 				case OpCode.Pulse:
@@ -1500,9 +1522,9 @@ namespace DLS.Simulation
 			public SimChip OwnerChip;
 		}
 
-		public static SimCompiledNetlist Compile(SimChip rootChip)
+		public static SimCompiledNetlist Compile(SimChip rootChip, int prevNodeHint = 0, int prevSignalHint = 0)
 		{
-			CompilerState cs = new CompilerState(rootChip);
+			CompilerState cs = new CompilerState(rootChip, prevNodeHint, prevSignalHint);
 			return cs.Build();
 		}
 
@@ -1514,24 +1536,32 @@ namespace DLS.Simulation
 			readonly List<LutTemplate> lutTemplates = new List<LutTemplate>();
 			readonly HashSet<SimChip> chipsContainingDisplays = new HashSet<SimChip>();
 
-			readonly Dictionary<SimPin, SimPin> singleDriver = new Dictionary<SimPin, SimPin>();
+			readonly Dictionary<SimPin, SimPin> singleDriver;
 			readonly Dictionary<SimPin, List<SimPin>> multiDrivers = new Dictionary<SimPin, List<SimPin>>();
-			readonly Dictionary<SimPin, int> pinSignal = new Dictionary<SimPin, int>();
+			readonly Dictionary<SimPin, int> pinSignal;
 			readonly Dictionary<int, int> rootInputSignals = new Dictionary<int, int>();
 
-			readonly List<uint> initialSignals = new List<uint>(256);
-			readonly List<TempNode> tempNodes = new List<TempNode>(256);
+			readonly List<uint> initialSignals;
+			readonly List<TempNode> tempNodes;
 			readonly List<uint[]> internalStates = new List<uint[]>();
 			readonly List<SimChip> buzzerChips = new List<SimChip>();
-			readonly List<(SimChip chip, LutTemplate tmpl, int nodeIdx, int outSig0)> collapsedEntries = new List<(SimChip, LutTemplate, int, int)>();
+			readonly List<(SimChip chip, LutTemplate tmpl, int nodeIdx, int outSig0)> collapsedEntries;
 			readonly List<SimPin> multiDriverPins = new List<SimPin>();
 			readonly Dictionary<SimPin, int> multiDriverNodeOfPin = new Dictionary<SimPin, int>();
 			readonly List<(SimChip chip, int nodeIdx)> builtinEntries = new List<(SimChip, int)>();
 			readonly HashSet<SimPin> resolvingStack = new HashSet<SimPin>();
 
-			public CompilerState(SimChip root)
+			public CompilerState(SimChip root, int prevNodeHint, int prevSignalHint)
 			{
 				this.root = root;
+				int nodeCap = prevNodeHint > 256 ? prevNodeHint + (prevNodeHint >> 3) : 256;
+				int sigCap = prevSignalHint > 256 ? prevSignalHint + (prevSignalHint >> 3) : 256;
+				int pinCap = sigCap > 256 ? sigCap * 2 : 256;
+				singleDriver = new Dictionary<SimPin, SimPin>(pinCap);
+				pinSignal = new Dictionary<SimPin, int>(pinCap);
+				initialSignals = new List<uint>(sigCap);
+				tempNodes = new List<TempNode>(nodeCap);
+				collapsedEntries = new List<(SimChip, LutTemplate, int, int)>(nodeCap);
 				initialSignals.Add(Disconnected);       // 0 = SignalDisconnected
 				initialSignals.Add(PinState.LogicLow);  // 1 = SignalLow
 				initialSignals.Add(PinState.LogicHigh); // 2 = SignalHigh
@@ -1826,7 +1856,7 @@ namespace DLS.Simulation
 				{
 					nodeGatedGroup[n] = -1;
 					int gs = gatedInputSigOfNode[n];
-					if (gs >= 3 && gatedCandCount[gs] >= GatedFanoutThreshold)
+					if (gs >= 3 && gatedCandCount[gs] >= GatedFanoutThreshold && gatedCandCount[gs] <= 262144)
 					{
 						int gIdx = sigToGatedGroup[gs];
 						if (gIdx < 0)
@@ -2036,13 +2066,22 @@ namespace DLS.Simulation
 						}
 					}
 
-					for (int k = 0; k < ins.Length; k++)
+					// Only apply symmetric cycle tie-breaking between pure combinational nodes (e.g. raw NAND SR latches, ring oscillators).
+					// Never swap sequential state elements against Stage 2 combinational feedback (preserves OrderSequentialScc atomicity).
+					bool isStateNode = tn.Op is OpCode.DLatch or OpCode.Ram8Bit or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayRGB;
+					if (!isStateNode)
 					{
-						int prod = newSigProducer[ins[k]];
-						if (prod > n && (orderedTemp[prod].Flags & FlagIsBusMultiDriver) == 0)
+						for (int k = 0; k < ins.Length; k++)
 						{
-							fn.Flags |= FlagHasBackEdgeIn;
-							if (cyclePartner[n] < 0) cyclePartner[n] = prod;
+							int prod = newSigProducer[ins[k]];
+							if (prod > n && (orderedTemp[prod].Flags & FlagIsBusMultiDriver) == 0)
+							{
+								OpCode prodOp = orderedTemp[prod].Op;
+								if (prodOp is OpCode.DLatch or OpCode.Ram8Bit or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayRGB)
+									continue;
+								fn.Flags |= FlagHasBackEdgeIn;
+								if (cyclePartner[n] < 0) cyclePartner[n] = prod;
+							}
 						}
 					}
 

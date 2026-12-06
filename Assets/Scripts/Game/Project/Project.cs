@@ -543,9 +543,11 @@ namespace DLS.Game
 			long lastBucketSeen = -1;
 
 			int simLastMainThreadSyncFrame = -1;
+			SimChip lastSteppedRootChip = null;
 			double tickAccumulator = 0;
 			double invFreqSec = 1.0 / Stopwatch.Frequency;
 			double invFreqMs = 1000.0 / Stopwatch.Frequency;
+			long maxBatchDurationTicks = Math.Max(1L, Stopwatch.Frequency / 400L); // ~2.5 ms wall-clock slice
 
 			Stopwatch stopwatchTotal = Stopwatch.StartNew();
 			long lastStepTimestamp = Stopwatch.GetTimestamp();
@@ -553,7 +555,24 @@ namespace DLS.Game
 
 			while (simThreadActive)
 			{
-				Simulator.ApplyModifications();
+				bool modifiedThisIter = Simulator.ApplyModifications();
+				SimChip simChip = rootSimChip;
+				AudioState curAudio = audioState;
+				bool needsImmediateCompileSync = (modifiedThisIter || simChip != lastSteppedRootChip)
+					&& simChip != null && curAudio != null && !simPaused;
+
+				// Compile newly opened/edited chips and settle their first tick BEFORE syncing UI pins,
+				// avoiding a blank dead frame right after placing a chip or wiring a connection.
+				if (needsImmediateCompileSync)
+				{
+					if (!stopwatchTotal.IsRunning) stopwatchTotal.Start();
+					Simulator.stepsPerClockTransition = stepsPerClockTransition;
+					Simulator.RunSimulationStep(simChip, inputPins, curAudio.simAudio);
+					lastSteppedRootChip = simChip;
+					if (tickAccumulator >= 1.0) tickAccumulator -= 1.0;
+					lastStepTimestamp = Stopwatch.GetTimestamp();
+					simLastMainThreadSyncFrame = -1; // force immediate UpdateStateFromSim below
+				}
 
 				// ---- A new frame has been reached on main thread ----
 				int curMainFrame = mainThreadFrameCount;
@@ -571,7 +590,7 @@ namespace DLS.Game
 					if (debug_logSimTime)
 					{
 						double elapsedMs = stopwatchTotal.ElapsedTicks * invFreqMs;
-						int frame = Simulator.simulationFrame;
+						long frame = Simulator.simulationFrame;
 						if (frame > 0) Debug.Log($"Avg sim step time: {elapsedMs / frame} ms NumSteps: {frame} secs: {elapsedMs / 1000.0:0.00}");
 					}
 				}
@@ -588,8 +607,6 @@ namespace DLS.Game
 					continue;
 				}
 
-				SimChip simChip = rootSimChip;
-				AudioState curAudio = audioState;
 				if (simChip == null || curAudio == null)
 				{
 					Thread.Sleep(1);
@@ -605,7 +622,7 @@ namespace DLS.Game
 
 				Simulator.stepsPerClockTransition = stepsPerClockTransition;
 				DevPinInstance[] curInputs = inputPins;
-				int ticksExecuted;
+				int ticksExecuted = needsImmediateCompileSync ? 1 : 0;
 
 				if (doSingleStep)
 				{
@@ -613,10 +630,11 @@ namespace DLS.Game
 					advanceSingleSimStep = false;
 					tickAccumulator = 0;
 					Simulator.RunSimulationStep(simChip, curInputs, curAudio.simAudio);
-					ticksExecuted = 1;
+					lastSteppedRootChip = simChip;
+					ticksExecuted += 1;
 					lastStepTimestamp = Stopwatch.GetTimestamp();
 				}
-				else
+				else if (!needsImmediateCompileSync)
 				{
 					simPausedSingleStepCounter = 0;
 					int target = targetTicksPerSecond;
@@ -642,12 +660,20 @@ namespace DLS.Game
 						continue;
 					}
 
-					// Bound each batch to ~2ms worth of target ticks (at least 1, capped at 65536) for crisp UI & input latency
-					int maxBatch = target <= 500 ? 1 : Math.Min(65536, Math.Max(4, target / 500));
+					// Bound each batch both by count (<= 65536) and by ~2.5 ms wall-clock deadline so heavy active
+					// circuits stay responsive to UI sync, pin clicks, keys, and live edits at any target speed.
+					int maxBatch = target <= 500 ? 1 : Math.Min(65536, Math.Max(4, target / 400));
 					if (desiredBatch > maxBatch) desiredBatch = maxBatch;
 
-					ticksExecuted = Simulator.RunSimulationBatch(simChip, curInputs, curAudio.simAudio, desiredBatch);
-					tickAccumulator -= ticksExecuted;
+					long deadline = desiredBatch > 16 ? now + maxBatchDurationTicks : 0L;
+					int batchRan = Simulator.RunSimulationBatch(simChip, curInputs, curAudio.simAudio, desiredBatch, deadline);
+					lastSteppedRootChip = simChip;
+					ticksExecuted += batchRan;
+					tickAccumulator -= batchRan;
+					if (batchRan < desiredBatch && tickAccumulator > maxBatch)
+					{
+						tickAccumulator = maxBatch;
+					}
 				}
 
 				// ---- O(1) zero-allocation ring-buffer throughput counter ----
