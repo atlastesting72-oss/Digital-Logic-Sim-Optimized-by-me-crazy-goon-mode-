@@ -35,12 +35,15 @@ namespace DLS.Simulation
 		const int MaxLutPins = 16;
 		const int MaxDLatchNands = 14;
 		const int GatedFanoutThreshold = 16;      // gate data/store signals fanning out to >= 16 DLatch/And/TriState nodes
+		const int LargeBusThreshold = 64;         // O(1) incremental bit-counter for MultiDriver buses with >= 64 drivers
 
 		const byte FlagHasBackEdgeIn = 1 << 0;
 		const byte FlagHasBackEdgeOut = 1 << 1;
 		const byte FlagIsBusMultiDriver = 1 << 2;
 		const byte FlagIsGatedConsumer = 1 << 3;
 		const byte FlagHasGatedFanout = 1 << 4;
+		const byte FlagFeedsLargeBus = 1 << 5;
+		const byte FlagDLatchInvertOut0 = 1 << 6;
 
 		static readonly byte[] DeBruijn64 =
 		{
@@ -71,8 +74,9 @@ namespace DLS.Simulation
 			Lut4_1,
 			Lut1Out,
 			LutMultiOut,
-			TriState,    // In0 = Data, In1 = Enable
+			TriState,         // In0 = Data, In1 = Enable
 			MultiDriver,
+			MultiDriverLarge, // Aux = largeBuses index (O(1) incremental bit count for >= 16 drivers)
 			Clock,
 			Pulse,
 			Key,
@@ -104,13 +108,15 @@ namespace DLS.Simulation
 			public int Aux;         // inline LUT truth table / state index / gated slot index (when FlagIsGatedConsumer set)
 		}
 
-		// Dynamic bitset for high-fanout signals feeding disabled DLatch / And / TriState nodes
+		// Dynamic 4-level bitset for high-fanout signals feeding disabled DLatch / And / TriState nodes
+		// Supports up to 64^4 = 16,777,216 targets per signal with O(active) wakeups.
 		sealed class GatedFanoutGroup
 		{
 			public readonly int[] Targets;      // consumer node indices in ascending topo order
 			public readonly ulong[] ActiveL0;   // 1 bit per target: set iff target's enable input == 1
-			public readonly ulong[] ActiveL1;   // summary of ActiveL0 (supports up to 262,144 targets per signal)
-			public ulong ActiveL2;
+			public readonly ulong[] ActiveL1;   // summary of ActiveL0
+			public readonly ulong[] ActiveL2;   // summary of ActiveL1
+			public ulong ActiveL3;              // summary of ActiveL2
 			public readonly bool HasBackEdge;
 
 			public GatedFanoutGroup(int[] targets, bool hasBackEdge)
@@ -119,8 +125,10 @@ namespace DLS.Simulation
 				HasBackEdge = hasBackEdge;
 				int l0Len = (targets.Length + 63) >> 6;
 				int l1Len = (l0Len + 63) >> 6;
+				int l2Len = (l1Len + 63) >> 6;
 				ActiveL0 = new ulong[l0Len];
 				ActiveL1 = new ulong[l1Len];
+				ActiveL2 = new ulong[l2Len];
 			}
 
 			[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -137,7 +145,11 @@ namespace DLS.Simulation
 					int i1 = i0 >> 6;
 					ulong w1 = ActiveL1[i1];
 					ActiveL1[i1] = w1 | (1UL << (i0 & 63));
-					if (w1 == 0) ActiveL2 |= 1UL << (i1 & 63);
+					if (w1 != 0) return;
+					int i2 = i1 >> 6;
+					ulong w2 = ActiveL2[i2];
+					ActiveL2[i2] = w2 | (1UL << (i1 & 63));
+					if (w2 == 0) ActiveL3 |= 1UL << (i2 & 63);
 				}
 				else
 				{
@@ -148,9 +160,141 @@ namespace DLS.Simulation
 					int i1 = i0 >> 6;
 					ulong w1 = ActiveL1[i1] & ~(1UL << (i0 & 63));
 					ActiveL1[i1] = w1;
-					if (w1 == 0) ActiveL2 &= ~(1UL << (i1 & 63));
+					if (w1 != 0) return;
+					int i2 = i1 >> 6;
+					ulong w2 = ActiveL2[i2] & ~(1UL << (i1 & 63));
+					ActiveL2[i2] = w2;
+					if (w2 == 0) ActiveL3 &= ~(1UL << (i2 & 63));
 				}
 			}
+		}
+
+		// O(1) incremental active-driver bit counters for MultiDriver buses with >= LargeBusThreshold drivers
+		sealed class LargeBus
+		{
+			public readonly int[] Count0 = new int[16];
+			public readonly int[] Count1 = new int[16];
+			public int Upper15ZeroCount; // fast path for 1-bit binary drivers (0x00000000 / 0x00000001): bits 1..15 all driven 0
+			public uint Mask0;
+			public uint Mask1;
+
+			public void AddInitial(uint val, int weight)
+			{
+				if (val == Disconnected) return;
+				if ((val & ~1u) == 0)
+				{
+					Upper15ZeroCount += weight;
+					if (val == 0) { Count0[0] += weight; Mask0 |= 1u; }
+					else { Count1[0] += weight; Mask1 |= 1u; }
+					return;
+				}
+				uint drv = (~(val >> 16)) & 0xFFFFu;
+				uint ones = val & drv;
+				uint zeros = drv & ~ones;
+				while (ones != 0)
+				{
+					int b = TrailingZeroCount(ones);
+					ones &= ones - 1u;
+					Count1[b] += weight;
+					Mask1 |= 1u << b;
+				}
+				while (zeros != 0)
+				{
+					int b = TrailingZeroCount(zeros);
+					zeros &= zeros - 1u;
+					Count0[b] += weight;
+					Mask0 |= 1u << b;
+				}
+			}
+
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			public void UpdateValue(uint oldVal, uint newVal, int weight)
+			{
+				if (oldVal != Disconnected)
+				{
+					if ((oldVal & ~1u) == 0)
+					{
+						Upper15ZeroCount -= weight;
+						if (oldVal == 0) { if ((Count0[0] -= weight) == 0) Mask0 &= ~1u; }
+						else { if ((Count1[0] -= weight) == 0) Mask1 &= ~1u; }
+					}
+					else
+					{
+						RemoveGeneral(oldVal, weight);
+					}
+				}
+				if (newVal != Disconnected)
+				{
+					if ((newVal & ~1u) == 0)
+					{
+						Upper15ZeroCount += weight;
+						if (newVal == 0) { Count0[0] += weight; Mask0 |= 1u; }
+						else { Count1[0] += weight; Mask1 |= 1u; }
+					}
+					else
+					{
+						AddGeneral(newVal, weight);
+					}
+				}
+			}
+
+			void RemoveGeneral(uint val, int weight)
+			{
+				uint drv = (~(val >> 16)) & 0xFFFFu;
+				uint ones = val & drv;
+				uint zeros = drv & ~ones;
+				int[] c0 = Count0;
+				int[] c1 = Count1;
+				uint m0 = Mask0;
+				uint m1 = Mask1;
+				while (zeros != 0)
+				{
+					int b = TrailingZeroCount(zeros);
+					zeros &= zeros - 1u;
+					if ((c0[b] -= weight) == 0) m0 &= ~(1u << b);
+				}
+				while (ones != 0)
+				{
+					int b = TrailingZeroCount(ones);
+					ones &= ones - 1u;
+					if ((c1[b] -= weight) == 0) m1 &= ~(1u << b);
+				}
+				Mask0 = m0;
+				Mask1 = m1;
+			}
+
+			void AddGeneral(uint val, int weight)
+			{
+				uint drv = (~(val >> 16)) & 0xFFFFu;
+				uint ones = val & drv;
+				uint zeros = drv & ~ones;
+				int[] c0 = Count0;
+				int[] c1 = Count1;
+				uint m0 = Mask0;
+				uint m1 = Mask1;
+				while (zeros != 0)
+				{
+					int b = TrailingZeroCount(zeros);
+					zeros &= zeros - 1u;
+					c0[b] += weight;
+					m0 |= 1u << b;
+				}
+				while (ones != 0)
+				{
+					int b = TrailingZeroCount(ones);
+					ones &= ones - 1u;
+					c1[b] += weight;
+					m1 |= 1u << b;
+				}
+				Mask0 = m0;
+				Mask1 = m1;
+			}
+		}
+
+		struct BusDriverRef
+		{
+			public int BusIndex;
+			public int Weight;
 		}
 
 		struct BuzzerBinding
@@ -165,6 +309,7 @@ namespace DLS.Simulation
 			public int[] InputSignals;
 			public int OutputSignal0; // used for DLatch View Mode seeding
 			public bool IsDLatch;
+			public byte DLatchQPinIdx;
 			public SimChip[] TopoOrder; // lazily computed only if user enters View Mode inside this chip
 		}
 
@@ -210,6 +355,8 @@ namespace DLS.Simulation
 			public bool IsDLatch;
 			public byte DLatchDataPinIdx;
 			public byte DLatchEnablePinIdx;
+			public bool DLatchHasQBar;
+			public bool DLatchInvertOut0;
 		}
 
 		// ---- Runtime flat arrays ----
@@ -227,6 +374,10 @@ namespace DLS.Simulation
 		readonly int[] sigFanoutEnd;
 		readonly int[] sigToGatedGroup;       // -1 if signal has no gated fanout group
 		readonly GatedFanoutGroup[] gatedGroups;
+		readonly LargeBus[] largeBuses;
+		readonly int[] sigBusStart;           // null when largeBuses.Length == 0
+		readonly int[] sigBusEnd;
+		readonly BusDriverRef[] sigBusRefs;
 		readonly uint[][] internalStates;
 		readonly LutTemplate[] lutTemplates;
 		readonly int[] clockNodes;
@@ -257,7 +408,6 @@ namespace DLS.Simulation
 		// Mappings for UI / View Mode / live edits (never touched in inner sim loop)
 		readonly Dictionary<int, int> rootInputPinIdToSignal;
 		readonly Dictionary<SimPin, int> pinToSignal;
-		readonly Dictionary<SimPin, SimPin> singleDriverMap;
 		readonly Dictionary<SimPin, List<SimPin>> multiDriverMap;
 		readonly Dictionary<SimChip, int> chipToStateNodeIndex;
 		readonly HashSet<SimChip> chipsContainingDisplays;
@@ -278,6 +428,10 @@ namespace DLS.Simulation
 			int[] sigFanoutEnd,
 			int[] sigToGatedGroup,
 			GatedFanoutGroup[] gatedGroups,
+			LargeBus[] largeBuses,
+			int[] sigBusStart,
+			int[] sigBusEnd,
+			BusDriverRef[] sigBusRefs,
 			uint[][] internalStates,
 			LutTemplate[] lutTemplates,
 			int[] clockNodes,
@@ -286,7 +440,6 @@ namespace DLS.Simulation
 			int[] cyclePartner,
 			Dictionary<int, int> rootInputPinIdToSignal,
 			Dictionary<SimPin, int> pinToSignal,
-			Dictionary<SimPin, SimPin> singleDriverMap,
 			Dictionary<SimPin, List<SimPin>> multiDriverMap,
 			Dictionary<SimChip, int> chipToStateNodeIndex,
 			HashSet<SimChip> chipsContainingDisplays,
@@ -305,6 +458,10 @@ namespace DLS.Simulation
 			this.sigFanoutEnd = sigFanoutEnd;
 			this.sigToGatedGroup = sigToGatedGroup;
 			this.gatedGroups = gatedGroups;
+			this.largeBuses = largeBuses;
+			this.sigBusStart = sigBusStart;
+			this.sigBusEnd = sigBusEnd;
+			this.sigBusRefs = sigBusRefs;
 			this.internalStates = internalStates;
 			this.lutTemplates = lutTemplates;
 			this.clockNodes = clockNodes;
@@ -313,7 +470,6 @@ namespace DLS.Simulation
 			this.cyclePartner = cyclePartner;
 			this.rootInputPinIdToSignal = rootInputPinIdToSignal;
 			this.pinToSignal = pinToSignal;
-			this.singleDriverMap = singleDriverMap;
 			this.multiDriverMap = multiDriverMap;
 			this.chipToStateNodeIndex = chipToStateNodeIndex;
 			this.chipsContainingDisplays = chipsContainingDisplays;
@@ -414,38 +570,63 @@ namespace DLS.Simulation
 		void ScheduleGatedGroup(int groupIdx, int currentFrontier, int alreadyRanNode)
 		{
 			GatedFanoutGroup grp = gatedGroups[groupIdx];
-			ulong l2 = grp.ActiveL2;
-			if (l2 == 0) return;
+			ulong l3 = grp.ActiveL3;
+			if (l3 == 0) return;
 
+			ulong[] l2Arr = grp.ActiveL2;
 			ulong[] l1Arr = grp.ActiveL1;
 			ulong[] l0Arr = grp.ActiveL0;
 			int[] targets = grp.Targets;
 			bool checkBack = grp.HasBackEdge || alreadyRanNode >= 0;
 
-			while (l2 != 0)
+			while (l3 != 0)
 			{
-				int b2 = TrailingZeroCount(l2);
-				l2 &= l2 - 1UL;
-				ulong l1 = l1Arr[b2];
-				int base1 = b2 << 6;
-				while (l1 != 0)
+				int b3 = TrailingZeroCount(l3);
+				l3 &= l3 - 1UL;
+				ulong l2 = l2Arr[b3];
+				int base2 = b3 << 6;
+				while (l2 != 0)
 				{
-					int b1 = TrailingZeroCount(l1);
-					l1 &= l1 - 1UL;
-					int i0 = base1 | b1;
-					ulong l0 = l0Arr[i0];
-					int base0 = i0 << 6;
-					while (l0 != 0)
+					int b2 = TrailingZeroCount(l2);
+					l2 &= l2 - 1UL;
+					int i1 = base2 | b2;
+					ulong l1 = l1Arr[i1];
+					int base1 = i1 << 6;
+					while (l1 != 0)
 					{
-						int b0 = TrailingZeroCount(l0);
-						l0 &= l0 - 1UL;
-						int dst = targets[base0 | b0];
-						if (!checkBack || (dst > currentFrontier && dst != alreadyRanNode))
-							ScheduleNow(dst);
-						else
-							ScheduleNext(dst);
+						int b1 = TrailingZeroCount(l1);
+						l1 &= l1 - 1UL;
+						int i0 = base1 | b1;
+						ulong l0 = l0Arr[i0];
+						int base0 = i0 << 6;
+						while (l0 != 0)
+						{
+							int b0 = TrailingZeroCount(l0);
+							l0 &= l0 - 1UL;
+							int dst = targets[base0 | b0];
+							if (!checkBack || (dst > currentFrontier && dst != alreadyRanNode))
+								ScheduleNow(dst);
+							else
+								ScheduleNext(dst);
+						}
 					}
 				}
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		void UpdateLargeBusesForSignal(int sigIdx, uint oldVal, uint newVal)
+		{
+			int bs = sigBusStart[sigIdx];
+			int be = sigBusEnd[sigIdx];
+			if (bs >= be) return;
+
+			LargeBus[] buses = largeBuses;
+			BusDriverRef[] refs = sigBusRefs;
+			for (int i = bs; i < be; i++)
+			{
+				BusDriverRef r = refs[i];
+				buses[r.BusIndex].UpdateValue(oldVal, newVal, r.Weight);
 			}
 		}
 
@@ -475,8 +656,10 @@ namespace DLS.Simulation
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public void SetRootInputSignal(int signalIndex, uint value)
 		{
-			if (signals[signalIndex] == value) return;
+			uint oldVal = signals[signalIndex];
+			if (oldVal == value) return;
 			signals[signalIndex] = value;
+			if (sigBusStart != null) UpdateLargeBusesForSignal(signalIndex, oldVal, value);
 
 			int start = sigFanoutStart[signalIndex];
 			int end = sigFanoutEnd[signalIndex];
@@ -533,9 +716,11 @@ namespace DLS.Simulation
 						int cIdx = clocks[i];
 						ref FlatNode cn = ref nodes[cIdx];
 						int cOut = cn.OutBase;
-						if (signals[cOut] != clockVal)
+						uint oldClockVal = signals[cOut];
+						if (oldClockVal != clockVal)
 						{
 							signals[cOut] = clockVal;
+							if ((cn.Flags & FlagFeedsLargeBus) != 0) UpdateLargeBusesForSignal(cOut, oldClockVal, clockVal);
 							int fs = cn.FanoutStart;
 							int fe = cn.FanoutEnd;
 							int[] fo = fanoutNodes;
@@ -746,8 +931,15 @@ namespace DLS.Simulation
 			switch (node.Op)
 			{
 				case OpCode.Nand:
-					newVal = ((sigs[node.In0] & sigs[node.In1]) ^ 1u) & 1u;
+				{
+					uint en = sigs[node.In1] & 1u;
+					if ((node.Flags & FlagIsGatedConsumer) != 0)
+					{
+						gatedGroups[node.In2].SetActive(node.Aux, en != 0);
+					}
+					newVal = en != 0 ? ((sigs[node.In0] ^ 1u) & 1u) : 1u;
 					break;
+				}
 				case OpCode.Not:
 					newVal = (sigs[node.In0] ^ 1u) & 1u;
 					break;
@@ -768,15 +960,40 @@ namespace DLS.Simulation
 					{
 						gatedGroups[node.In2].SetActive(node.Aux, en);
 					}
-					if (en)
+					if (node.OutCount == 1)
 					{
-						newVal = sigs[node.In0] & 1u;
+						if (en)
+						{
+							newVal = sigs[node.In0] & 1u;
+						}
+						else
+						{
+							uint cur = sigs[node.OutBase];
+							if ((cur >> 16) == 0) return; // already initialized binary state: hold
+							newVal = Simulator.RandomBool() ? 1u : 0u; // power-on latch state (like cross-coupled NANDs)
+						}
 					}
 					else
 					{
-						uint cur = sigs[node.OutBase];
-						if ((cur >> 16) == 0) return; // already initialized binary state: hold
-						newVal = Simulator.RandomBool() ? 1u : 0u; // power-on latch state (like cross-coupled NANDs)
+						int ob = node.OutBase;
+						bool inv0 = (node.Flags & FlagDLatchInvertOut0) != 0;
+						uint q;
+						if (en)
+						{
+							q = sigs[node.In0] & 1u;
+						}
+						else
+						{
+							uint cur0 = sigs[ob];
+							uint cur1 = sigs[ob + 1];
+							if ((cur0 >> 16) == 0 && (cur1 >> 16) == 0) return; // already initialized: hold
+							if ((cur0 >> 16) == 0) q = (cur0 & 1u) ^ (inv0 ? 1u : 0u);
+							else if ((cur1 >> 16) == 0) q = (cur1 & 1u) ^ (inv0 ? 0u : 1u);
+							else q = Simulator.RandomBool() ? 1u : 0u;
+						}
+						WriteMultiOutputSignal(ob, inv0 ? (q ^ 1u) : q, currentFrontier, alreadyRanNode);
+						WriteMultiOutputSignal(ob + 1, inv0 ? q : (q ^ 1u), currentFrontier, alreadyRanNode);
+						return;
 					}
 					break;
 				}
@@ -861,37 +1078,46 @@ namespace DLS.Simulation
 					int[] aux = auxInputs;
 					uint driveOne = 0;
 					uint driveZero = 0;
-					uint allTri = 0xFFFFu;
 
 					for (int k = start; k < end; k++)
 					{
 						uint st = sigs[aux[k]];
-						uint tri = st >> 16;
-						uint driven = (~tri) & 0xFFFFu;
+						if (st == Disconnected) continue;
+						uint driven = (~(st >> 16)) & 0xFFFFu;
 						uint bits = st & driven;
 						driveOne |= bits;
 						driveZero |= driven & ~bits;
-						allTri &= tri;
 					}
 
-					if ((driveOne & driveZero) == 0)
+					uint conflict = driveOne & driveZero;
+					uint allTri = (~(driveOne | driveZero)) & 0xFFFFu;
+					if (conflict == 0)
 					{
 						newVal = driveOne | (allTri << 16);
 					}
 					else
 					{
-						uint acc = sigs[aux[start]];
-						for (int k = start + 1; k < end; k++)
-						{
-							uint src = sigs[aux[k]];
-							uint OR = src | acc;
-							uint AND = src & acc;
-							uint bitsNew = (Simulator.RandomBool() ? OR : AND) & 0xFFFFu;
-							uint mask = OR >> 16;
-							bitsNew = (bitsNew & ~mask) | (OR & mask & 0xFFFFu);
-							acc = bitsNew | (AND & 0xFFFF0000u);
-						}
-						newVal = acc;
+						uint randBits = Simulator.NextRandomUInt() & conflict;
+						newVal = (driveOne & ~conflict) | randBits | (allTri << 16);
+						ScheduleNext(nodeIdx);
+					}
+					break;
+				}
+				case OpCode.MultiDriverLarge:
+				{
+					LargeBus bus = largeBuses[node.Aux];
+					uint m0 = bus.Mask0 | (bus.Upper15ZeroCount > 0 ? 0xFFFEu : 0u);
+					uint m1 = bus.Mask1;
+					uint conflict = m0 & m1;
+					uint allTri = (~(m0 | m1)) & 0xFFFFu;
+					if (conflict == 0)
+					{
+						newVal = m1 | (allTri << 16);
+					}
+					else
+					{
+						uint randBits = Simulator.NextRandomUInt() & conflict;
+						newVal = (m1 & ~conflict) | randBits | (allTri << 16);
 						ScheduleNext(nodeIdx);
 					}
 					break;
@@ -1110,9 +1336,14 @@ namespace DLS.Simulation
 			}
 
 			int outSig = node.OutBase;
-			if (sigs[outSig] != newVal)
+			uint oldVal = sigs[outSig];
+			if (oldVal != newVal)
 			{
 				sigs[outSig] = newVal;
+				if ((node.Flags & FlagFeedsLargeBus) != 0)
+				{
+					UpdateLargeBusesForSignal(outSig, oldVal, newVal);
+				}
 				int fStart = node.FanoutStart;
 				int fEnd = node.FanoutEnd;
 				int[] fo = fanoutNodes;
@@ -1168,8 +1399,10 @@ namespace DLS.Simulation
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		void WriteMultiOutputSignal(int sigIdx, uint newVal, int currentFrontier, int alreadyRanNode)
 		{
-			if (signals[sigIdx] == newVal) return;
+			uint oldVal = signals[sigIdx];
+			if (oldVal == newVal) return;
 			signals[sigIdx] = newVal;
+			if (sigBusStart != null) UpdateLargeBusesForSignal(sigIdx, oldVal, newVal);
 
 			int fStart = sigFanoutStart[sigIdx];
 			int fEnd = sigFanoutEnd[sigIdx];
@@ -1203,6 +1436,11 @@ namespace DLS.Simulation
 			{
 				ref CollapsedChipInfo info = ref collapsedChips[sync.CollapsedIndex];
 				SimChip collapsedRoot = info.Chip;
+				if (collapsedRoot.IsLazy)
+				{
+					collapsedRoot.EnsureMaterialized();
+					descendentToCollapsed = null; // allow entering newly materialized child chips
+				}
 				for (int i = 0; i < collapsedRoot.InputPins.Length; i++)
 				{
 					collapsedRoot.InputPins[i].State = sigs[info.InputSignals[i]];
@@ -1216,8 +1454,9 @@ namespace DLS.Simulation
 				if (info.IsDLatch)
 				{
 					// Seed latch output Q so internal cross-coupled NANDs settle into exact live stored state
-					uint liveQ = sigs[info.OutputSignal0] & 1u;
-					SimPin outPin = collapsedRoot.OutputPins[0];
+					int qIdx = info.DLatchQPinIdx;
+					uint liveQ = sigs[info.OutputSignal0 + qIdx] & 1u;
+					SimPin outPin = collapsedRoot.OutputPins[qIdx];
 					for (int i = 0; i < collapsedRoot.SubChips.Length; i++)
 					{
 						SimChip s = collapsedRoot.SubChips[i];
@@ -1233,7 +1472,10 @@ namespace DLS.Simulation
 
 					EvaluateCombinationalTree(collapsedRoot, info.TopoOrder);
 					EvaluateCombinationalTree(collapsedRoot, info.TopoOrder);
-					outPin.State = sigs[info.OutputSignal0];
+					for (int o = 0; o < collapsedRoot.OutputPins.Length; o++)
+					{
+						collapsedRoot.OutputPins[o].State = sigs[info.OutputSignal0 + o];
+					}
 				}
 				else
 				{
@@ -1327,6 +1569,25 @@ namespace DLS.Simulation
 				if (pinToSignal.TryGetValue(p, out int sig)) inList.Add(new PinSyncBinding { Pin = p, Signal = sig });
 			}
 
+			// Build single-driver color lookup on demand ONLY for this viewed chip (avoids pinning millions of entries in RAM)
+			Dictionary<SimPin, SimPin> localSingleDriver = new Dictionary<SimPin, SimPin>();
+			for (int i = 0; i < viewedChip.InputPins.Length; i++)
+			{
+				SimPin src = viewedChip.InputPins[i];
+				SimPin[] tgs = src.ConnectedTargetPins;
+				for (int t = 0; t < tgs.Length; t++) localSingleDriver[tgs[t]] = src;
+			}
+			for (int i = 0; i < viewedChip.SubChips.Length; i++)
+			{
+				SimChip sub = viewedChip.SubChips[i];
+				for (int o = 0; o < sub.OutputPins.Length; o++)
+				{
+					SimPin src = sub.OutputPins[o];
+					SimPin[] tgs = src.ConnectedTargetPins;
+					for (int t = 0; t < tgs.Length; t++) localSingleDriver[tgs[t]] = src;
+				}
+			}
+
 			List<PinSyncBinding> outList = new List<PinSyncBinding>();
 			List<ColorSyncBinding> colList = new List<ColorSyncBinding>();
 
@@ -1334,7 +1595,7 @@ namespace DLS.Simulation
 			{
 				SimPin p = viewedChip.OutputPins[i];
 				if (pinToSignal.TryGetValue(p, out int sig)) outList.Add(new PinSyncBinding { Pin = p, Signal = sig });
-				TryAddColorBinding(p, colList);
+				TryAddColorBinding(p, colList, localSingleDriver);
 			}
 
 			for (int i = 0; i < viewedChip.SubChips.Length; i++)
@@ -1350,7 +1611,7 @@ namespace DLS.Simulation
 				{
 					SimPin busIn = sub.InputPins[0];
 					if (pinToSignal.TryGetValue(busIn, out int sig)) outList.Add(new PinSyncBinding { Pin = busIn, Signal = sig });
-					TryAddColorBinding(busIn, colList);
+					TryAddColorBinding(busIn, colList, localSingleDriver);
 				}
 
 				CollectDisplayPinBindings(sub, outList);
@@ -1371,7 +1632,7 @@ namespace DLS.Simulation
 			}
 		}
 
-		void TryAddColorBinding(SimPin targetPin, List<ColorSyncBinding> colList)
+		void TryAddColorBinding(SimPin targetPin, List<ColorSyncBinding> colList, Dictionary<SimPin, SimPin> localSingleDriver)
 		{
 			if (multiDriverMap.TryGetValue(targetPin, out List<SimPin> drivers) && drivers.Count > 1)
 			{
@@ -1388,7 +1649,7 @@ namespace DLS.Simulation
 					DriverSignals = dSigs
 				});
 			}
-			else if (singleDriverMap.TryGetValue(targetPin, out SimPin single))
+			else if (localSingleDriver.TryGetValue(targetPin, out SimPin single))
 			{
 				colList.Add(new ColorSyncBinding
 				{
@@ -1528,6 +1789,15 @@ namespace DLS.Simulation
 			return cs.Build();
 		}
 
+		// Used by Simulator.BuildSimChip to decide if subsequent instances of a custom chip can be created lazily.
+		internal static bool IsCollapsibleTemplate(SimChip chip)
+		{
+			if (chip == null || chip.IsBuiltin) return false;
+			if (chip.InputPins.Length > MaxLutPins || chip.OutputPins.Length == 0 || chip.OutputPins.Length > MaxLutPins)
+				return false;
+			return CompilerState.CompileTemplateForCheck(chip) != null;
+		}
+
 		sealed class CompilerState
 		{
 			readonly SimChip root;
@@ -1646,7 +1916,8 @@ namespace DLS.Simulation
 						Chip = chip,
 						InputSignals = ins,
 						OutputSignal0 = outSig0,
-						IsDLatch = tmpl.IsDLatch
+						IsDLatch = tmpl.IsDLatch,
+						DLatchQPinIdx = (byte)(tmpl.DLatchInvertOut0 ? 1 : 0)
 					};
 
 					if (nIdx >= 0)
@@ -1706,6 +1977,111 @@ namespace DLS.Simulation
 				{
 					TempNode tn = tempNodes[n];
 					for (int o = 0; o < tn.OutCount; o++) sigProducer[tn.OutBase + o] = n;
+				}
+
+				// 3b) Direct Split(Merge(b0..bN)) lane bypass before SCC decomposition.
+				// Eliminates redundant bus pack/unpack steps and decouples vectorized 4-bit/8-bit
+				// latch feedback loops into independent 1-bit latches so every bit initializes with
+				// independent random power-on garbage instead of coupling bytes to 0x00 / 0xFF.
+				int[] laneRemap = null;
+				bool[] dropSplit = null;
+				for (int n = 0; n < nodeCount; n++)
+				{
+					TempNode tn = tempNodes[n];
+					OpCode wantMerge;
+					int width;
+					if (tn.Op == OpCode.Split_8To1) { wantMerge = OpCode.Merge_1To8; width = 8; }
+					else if (tn.Op == OpCode.Split_4To1) { wantMerge = OpCode.Merge_1To4; width = 4; }
+					else continue;
+
+					int srcSig = tn.InputSignals[0];
+					int prod = sigProducer[srcSig];
+					int hops = 0;
+					while (prod >= 0 && tempNodes[prod].Op == OpCode.Copy && hops++ < 16)
+					{
+						srcSig = tempNodes[prod].InputSignals[0];
+						prod = sigProducer[srcSig];
+					}
+					if (prod < 0 || tempNodes[prod].Op != wantMerge) continue;
+
+					int[] mergeIns = tempNodes[prod].InputSignals;
+					int bypassed = 0;
+					for (int k = 0; k < width; k++)
+					{
+						int dstSig = tn.OutBase + k;
+						int laneSig = mergeIns[k];
+						if (laneSig == dstSig) continue;
+						if (!IsPureBinary1BitSignal(laneSig, sigProducer, tempNodes)) continue;
+
+						if (laneRemap == null)
+						{
+							laneRemap = new int[sigCount];
+							for (int s = 0; s < sigCount; s++) laneRemap[s] = s;
+						}
+						laneRemap[dstSig] = laneSig;
+						bypassed++;
+					}
+					if (bypassed == width)
+					{
+						if (dropSplit == null) dropSplit = new bool[nodeCount];
+						dropSplit[n] = true;
+					}
+				}
+
+				if (laneRemap != null)
+				{
+					// Resolve transitive remap chains (e.g. Merge -> Split -> Merge -> Split) with cycle guard
+					for (int s = 0; s < sigCount; s++)
+					{
+						int cur = laneRemap[s];
+						if (cur == s) continue;
+						int hops = 0;
+						while (laneRemap[cur] != cur && laneRemap[cur] != s && hops++ < 32)
+						{
+							cur = laneRemap[cur];
+						}
+						laneRemap[s] = cur;
+					}
+
+					int keptPre = 0;
+					for (int n = 0; n < nodeCount; n++)
+					{
+						if (dropSplit != null && dropSplit[n]) continue;
+						TempNode tn = tempNodes[n];
+						int[] ins = tn.InputSignals;
+						for (int k = 0; k < ins.Length; k++) ins[k] = laneRemap[ins[k]];
+						tempNodes[keptPre++] = tn;
+					}
+					if (keptPre < nodeCount)
+					{
+						tempNodes.RemoveRange(keptPre, nodeCount - keptPre);
+						nodeCount = keptPre;
+					}
+
+					for (int i = 0; i < sigCount; i++) sigProducer[i] = -1;
+					for (int n = 0; n < nodeCount; n++)
+					{
+						TempNode tn = tempNodes[n];
+						for (int o = 0; o < tn.OutCount; o++) sigProducer[tn.OutBase + o] = n;
+					}
+
+					List<SimPin> mappedPre = new List<SimPin>(pinSignal.Keys);
+					for (int i = 0; i < mappedPre.Count; i++)
+					{
+						SimPin p = mappedPre[i];
+						pinSignal[p] = laneRemap[pinSignal[p]];
+					}
+					for (int i = 0; i < buzzerBindings.Length; i++)
+					{
+						buzzerBindings[i].FreqSignal = laneRemap[buzzerBindings[i].FreqSignal];
+						buzzerBindings[i].VolumeSignal = laneRemap[buzzerBindings[i].VolumeSignal];
+					}
+					for (int i = 0; i < collapsedInfos.Length; i++)
+					{
+						int[] cins = collapsedInfos[i].InputSignals;
+						for (int k = 0; k < cins.Length; k++) cins[k] = laneRemap[cins[k]];
+						collapsedInfos[i].OutputSignal0 = laneRemap[collapsedInfos[i].OutputSignal0];
+					}
 				}
 
 				int[] oldToNew = ComputeSccTopologicalOrder(nodeCount, sigProducer, out bool[] oldInCycle);
@@ -1820,7 +2196,7 @@ namespace DLS.Simulation
 							gatedCandCount[dataSig]++;
 						}
 					}
-					else if (tn.Op == OpCode.And)
+					else if (tn.Op is OpCode.And or OpCode.Nand)
 					{
 						int a = tn.InputSignals[0];
 						int b = tn.InputSignals[1];
@@ -1856,7 +2232,7 @@ namespace DLS.Simulation
 				{
 					nodeGatedGroup[n] = -1;
 					int gs = gatedInputSigOfNode[n];
-					if (gs >= 3 && gatedCandCount[gs] >= GatedFanoutThreshold && gatedCandCount[gs] <= 262144)
+					if (gs >= 3 && gatedCandCount[gs] >= GatedFanoutThreshold && gatedCandCount[gs] <= 16777216)
 					{
 						int gIdx = sigToGatedGroup[gs];
 						if (gIdx < 0)
@@ -1938,7 +2314,76 @@ namespace DLS.Simulation
 					}
 				}
 
-				// 7) Emit compact 32-byte FlatNodes
+				// 7) Build O(1) incremental LargeBus tables for MultiDriver buses with >= LargeBusThreshold inputs
+				List<LargeBus> largeBusList = null;
+				int[] nodeLargeBusIdx = null;
+				List<int> busRefSig = null;
+				List<BusDriverRef> busRefVal = null;
+				Dictionary<int, int> busSigWeights = null;
+				for (int n = 0; n < nodeCount; n++)
+				{
+					TempNode tn = orderedTemp[n];
+					if (tn.Op == OpCode.MultiDriver && tn.InputSignals.Length >= LargeBusThreshold)
+					{
+						if (largeBusList == null)
+						{
+							largeBusList = new List<LargeBus>();
+							nodeLargeBusIdx = new int[nodeCount];
+							for (int k = 0; k < nodeCount; k++) nodeLargeBusIdx[k] = -1;
+							busRefSig = new List<int>();
+							busRefVal = new List<BusDriverRef>();
+							busSigWeights = new Dictionary<int, int>();
+						}
+						int bIdx = largeBusList.Count;
+						LargeBus bus = new LargeBus();
+						busSigWeights.Clear();
+						int[] ins = tn.InputSignals;
+						for (int k = 0; k < ins.Length; k++)
+						{
+							int s = ins[k];
+							busSigWeights.TryGetValue(s, out int w);
+							busSigWeights[s] = w + 1;
+						}
+						foreach (KeyValuePair<int, int> kv in busSigWeights)
+						{
+							bus.AddInitial(initialSignals[kv.Key], kv.Value);
+							// Skip constant signals 0, 1, 2 (never change after init)
+							if (kv.Key >= 3)
+							{
+								busRefSig.Add(kv.Key);
+								busRefVal.Add(new BusDriverRef { BusIndex = bIdx, Weight = kv.Value });
+							}
+						}
+						largeBusList.Add(bus);
+						nodeLargeBusIdx[n] = bIdx;
+					}
+				}
+
+				LargeBus[] finalLargeBuses = largeBusList == null ? Array.Empty<LargeBus>() : largeBusList.ToArray();
+				int[] sigBusStart = null;
+				int[] sigBusEnd = null;
+				BusDriverRef[] sigBusRefs = null;
+				if (largeBusList != null && busRefSig.Count > 0)
+				{
+					sigBusStart = new int[sigCount];
+					sigBusEnd = new int[sigCount];
+					for (int i = 0; i < busRefSig.Count; i++) sigBusEnd[busRefSig[i]]++;
+					int busCursor = 0;
+					for (int s = 0; s < sigCount; s++)
+					{
+						sigBusStart[s] = busCursor;
+						busCursor += sigBusEnd[s];
+						sigBusEnd[s] = sigBusStart[s];
+					}
+					sigBusRefs = new BusDriverRef[busCursor];
+					for (int i = 0; i < busRefSig.Count; i++)
+					{
+						int s = busRefSig[i];
+						sigBusRefs[sigBusEnd[s]++] = busRefVal[i];
+					}
+				}
+
+				// 8) Emit compact 32-byte FlatNodes
 				FlatNode[] finalNodes = new FlatNode[nodeCount];
 				List<int> auxList = new List<int>();
 				List<int> clocks = new List<int>();
@@ -1961,9 +2406,10 @@ namespace DLS.Simulation
 						FanoutEnd = tn.OutCount == 1 ? sigFanoutEnd[tn.OutBase] : 0
 					};
 
-					if (tn.OutCount == 1 && sigToGatedGroup[tn.OutBase] >= 0)
+					if (tn.OutCount == 1)
 					{
-						fn.Flags |= FlagHasGatedFanout;
+						if (sigToGatedGroup[tn.OutBase] >= 0) fn.Flags |= FlagHasGatedFanout;
+						if (sigBusStart != null && sigBusStart[tn.OutBase] < sigBusEnd[tn.OutBase]) fn.Flags |= FlagFeedsLargeBus;
 					}
 
 					int[] ins = tn.InputSignals;
@@ -1978,6 +2424,7 @@ namespace DLS.Simulation
 							fn.In0 = ins[0];
 							break;
 						case OpCode.And:
+						case OpCode.Nand:
 						case OpCode.DLatch:
 						case OpCode.TriState:
 							fn.In0 = ins[0];
@@ -1989,7 +2436,6 @@ namespace DLS.Simulation
 								fn.Aux = nodeGatedSlot[n];
 							}
 							break;
-						case OpCode.Nand:
 						case OpCode.Or:
 						case OpCode.Nor:
 						case OpCode.Xor:
@@ -2021,9 +2467,17 @@ namespace DLS.Simulation
 							fn.In1 = tn.LutTemplateIndex;
 							break;
 						case OpCode.MultiDriver:
-							fn.In0 = auxList.Count;
-							for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
-							fn.In1 = auxList.Count;
+							if (nodeLargeBusIdx != null && nodeLargeBusIdx[n] >= 0)
+							{
+								fn.Op = OpCode.MultiDriverLarge;
+								fn.Aux = nodeLargeBusIdx[n];
+							}
+							else
+							{
+								fn.In0 = auxList.Count;
+								for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
+								fn.In1 = auxList.Count;
+							}
 							break;
 						case OpCode.Clock:
 							clocks.Add(n);
@@ -2112,6 +2566,10 @@ namespace DLS.Simulation
 					sigFanoutEnd,
 					sigToGatedGroup,
 					gatedGroups,
+					finalLargeBuses,
+					sigBusStart,
+					sigBusEnd,
+					sigBusRefs,
 					internalStates.Count == 0 ? Array.Empty<uint[]>() : internalStates.ToArray(),
 					lutTemplates.Count == 0 ? Array.Empty<LutTemplate>() : lutTemplates.ToArray(),
 					clocks.Count == 0 ? Array.Empty<int>() : clocks.ToArray(),
@@ -2120,7 +2578,6 @@ namespace DLS.Simulation
 					cyclePartner,
 					rootInputSignals,
 					pinSignal,
-					singleDriver,
 					multiDrivers,
 					chipToStateNode,
 					chipsContainingDisplays,
@@ -2174,6 +2631,16 @@ namespace DLS.Simulation
 
 				public override bool Equals(object obj) => obj is CseKey k && Equals(k);
 				public override int GetHashCode() => hash;
+			}
+
+			static bool IsPureBinary1BitSignal(int sig, int[] sigProducer, List<TempNode> nodes)
+			{
+				if (sig == SignalLow || sig == SignalHigh) return true;
+				int p = sigProducer[sig];
+				if (p < 0) return false;
+				return nodes[p].Op is OpCode.Nand or OpCode.Not or OpCode.And or OpCode.Or or OpCode.Nor
+					or OpCode.Xor or OpCode.Xnor or OpCode.Buf1 or OpCode.Lut2_1 or OpCode.Lut3_1
+					or OpCode.Lut4_1 or OpCode.DLatch or OpCode.Clock or OpCode.Key;
 			}
 
 			static bool IsPureCseOp(OpCode op)
@@ -2508,6 +2975,10 @@ namespace DLS.Simulation
 							int d = inDeg[lk];
 							if (bus == bestBus && d > bestDeg) continue;
 
+							// Only apply out-degree lockstep preference to bus Split nodes (keeps vectorized
+							// bus latches synchronized without biasing asymmetric feedback on regular gates).
+							OpCode lkOp = tempNodes[sccNodes[start + lk]].Op;
+							bool isSplit = lkOp is OpCode.Split_4To1 or OpCode.Split_8To4 or OpCode.Split_8To1;
 							int partial = 1;
 							int od = 0;
 							List<int> lkOuts = outAdj[lk];
@@ -2518,7 +2989,7 @@ namespace DLS.Simulation
 									int nx = lkOuts[j];
 									if (!emitted[nx])
 									{
-										od++;
+										if (isSplit) od++;
 										if (inDeg[nx] < origInDeg[nx]) partial = 0;
 									}
 								}
@@ -2659,6 +3130,8 @@ namespace DLS.Simulation
 								if (bus > bestBus) continue;
 								int d = inDeg[lk];
 								if (bus == bestBus && d > bestDeg) continue;
+								OpCode lkOp = tempNodes[sccNodes[start + lk]].Op;
+								bool isSplit = lkOp is OpCode.Split_4To1 or OpCode.Split_8To4 or OpCode.Split_8To1;
 								int partial = 1;
 								int od = 0;
 								List<int> lkOuts = outAdj[lk];
@@ -2669,7 +3142,7 @@ namespace DLS.Simulation
 										int nx = lkOuts[j];
 										if (!emitted[nx])
 										{
-											od++;
+											if (isSplit) od++;
 											if (inDeg[nx] < origInDeg[nx]) partial = 0;
 										}
 									}
@@ -2767,6 +3240,7 @@ namespace DLS.Simulation
 							continue;
 						}
 
+						if (sub.IsLazy) sub.EnsureMaterialized();
 						CollectHierarchy(sub);
 						if (chipsContainingDisplays.Contains(sub)) hasDisplayChild = true;
 					}
@@ -2801,18 +3275,28 @@ namespace DLS.Simulation
 			{
 				if (tmpl.IsDLatch)
 				{
-					int sig = AllocSignal(sub.OutputPins[0].State);
-					pinSignal[sub.OutputPins[0]] = sig;
+					int sig0 = AllocSignal(sub.OutputPins[0].State);
+					pinSignal[sub.OutputPins[0]] = sig0;
+					int outCount = 1;
+					byte flags = 0;
+					if (tmpl.DLatchHasQBar)
+					{
+						int sig1 = AllocSignal(sub.OutputPins[1].State);
+						pinSignal[sub.OutputPins[1]] = sig1;
+						outCount = 2;
+						if (tmpl.DLatchInvertOut0) flags = FlagDLatchInvertOut0;
+					}
 					int latchNodeIdx = tempNodes.Count;
 					tempNodes.Add(new TempNode
 					{
 						Op = OpCode.DLatch,
-						OutBase = sig,
-						OutCount = 1,
+						Flags = flags,
+						OutBase = sig0,
+						OutCount = outCount,
 						LutTemplateIndex = -1,
 						StateIndex = -1
 					});
-					collapsedEntries.Add((sub, tmpl, latchNodeIdx, sig));
+					collapsedEntries.Add((sub, tmpl, latchNodeIdx, sig0));
 					return;
 				}
 
@@ -3049,6 +3533,8 @@ namespace DLS.Simulation
 				return compiled;
 			}
 
+			internal static LutTemplate CompileTemplateForCheck(SimChip chip) => CompileTemplateInternal(chip);
+
 			static LutTemplate CompileTemplateInternal(SimChip chip)
 			{
 				int totalInBits = 0;
@@ -3223,12 +3709,20 @@ namespace DLS.Simulation
 					}
 				}
 
-				// If cyclic, check if it is a mathematically verified active-high transparent 1-bit D-Latch!
+				// If cyclic, check if it is a mathematically verified active-high transparent 1-bit D-Latch
+				// (either 1-output Q or 2-output complementary Q & Q_bar in either pin order).
 				if (qt != nCount)
 				{
-					if (allInSingle && totalInBits == 2 && outPinCount == 1 && totalOutBits == 1 && nCount <= MaxDLatchNands)
+					if (allInSingle && totalInBits == 2 && nCount <= MaxDLatchNands)
 					{
-						return TryVerifyTransparentDLatch(nCount, nandInA, nandInB, outBitNodes[0] - 2, inShifts, inMasks, outIsDisc);
+						if (outPinCount == 1 && totalOutBits == 1 && outBitNodes[0] >= 2)
+						{
+							return TryVerifyTransparentDLatch(nCount, nandInA, nandInB, outBitNodes[0] - 2, -1, inShifts, inMasks, outIsDisc);
+						}
+						if (outPinCount == 2 && totalOutBits == 2 && !outIsDisc[0] && !outIsDisc[1] && outBitNodes[0] >= 2 && outBitNodes[1] >= 2)
+						{
+							return TryVerifyTransparentDLatch(nCount, nandInA, nandInB, outBitNodes[0] - 2, outBitNodes[1] - 2, inShifts, inMasks, outIsDisc);
+						}
 					}
 					return null;
 				}
@@ -3346,42 +3840,53 @@ namespace DLS.Simulation
 				return tmpl;
 			}
 
-			// Exhaustively verify whether a tiny 2-in, 1-out cyclic NAND network is a pure active-high transparent D-Latch
-			// (not an edge-triggered flip-flop, not an SR latch, not an oscillator!).
-			static LutTemplate TryVerifyTransparentDLatch(int nCount, int[] nandInA, int[] nandInB, int outNandIdx, byte[] inShifts, uint[] inMasks, bool[] outIsDisc)
+			// Exhaustively verify whether a tiny 2-in, 1-out (Q) or 2-out (Q, Q_bar) cyclic NAND network
+			// is a pure active-high transparent D-Latch (not an edge-triggered flip-flop, SR latch, or oscillator).
+			static LutTemplate TryVerifyTransparentDLatch(int nCount, int[] nandInA, int[] nandInB, int out0NandIdx, int out1NandIdx, byte[] inShifts, uint[] inMasks, bool[] outIsDisc)
 			{
-				// Check both pin assignments: (data=0, en=1) and (data=1, en=0)
-				for (int dataPin = 0; dataPin < 2; dataPin++)
+				bool hasTwo = out1NandIdx >= 0;
+				int outOrders = hasTwo ? 2 : 1;
+
+				for (int inv = 0; inv < outOrders; inv++)
 				{
-					int enPin = 1 - dataPin;
-					if (MatchesTransparentDLatch(nCount, nandInA, nandInB, outNandIdx, dataPin, enPin))
+					int qIdx = inv == 0 ? out0NandIdx : out1NandIdx;
+					int qBarIdx = hasTwo ? (inv == 0 ? out1NandIdx : out0NandIdx) : -1;
+
+					// Check both pin assignments: (data=0, en=1) and (data=1, en=0)
+					for (int dataPin = 0; dataPin < 2; dataPin++)
 					{
-						return new LutTemplate
+						int enPin = 1 - dataPin;
+						if (MatchesTransparentDLatch(nCount, nandInA, nandInB, qIdx, qBarIdx, dataPin, enPin))
 						{
-							SpecializedOp = OpCode.DLatch,
-							IsDLatch = true,
-							DLatchDataPinIdx = (byte)dataPin,
-							DLatchEnablePinIdx = (byte)enPin,
-							InPinShifts = inShifts,
-							InPinMasks = inMasks,
-							OutPinIsDisconnected = outIsDisc,
-							BinaryOutCount = 1,
-							TotalInBits = 2,
-							AllInputsSingleBit = true,
-							NandCount = nCount
-						};
+							return new LutTemplate
+							{
+								SpecializedOp = OpCode.DLatch,
+								IsDLatch = true,
+								DLatchDataPinIdx = (byte)dataPin,
+								DLatchEnablePinIdx = (byte)enPin,
+								DLatchHasQBar = hasTwo,
+								DLatchInvertOut0 = inv == 1,
+								InPinShifts = inShifts,
+								InPinMasks = inMasks,
+								OutPinIsDisconnected = outIsDisc,
+								BinaryOutCount = hasTwo ? 2 : 1,
+								TotalInBits = 2,
+								AllInputsSingleBit = true,
+								NandCount = nCount
+							};
+						}
 					}
 				}
 				return null;
 			}
 
-			static bool MatchesTransparentDLatch(int nCount, int[] nandInA, int[] nandInB, int outNandIdx, int dataPin, int enPin)
+			static bool MatchesTransparentDLatch(int nCount, int[] nandInA, int[] nandInB, int outNandIdx, int qBarNandIdx, int dataPin, int enPin)
 			{
 				// Must have a single unique stable state for (D=0,E=1)->Q=0, single unique stable state for (D=1,E=1)->Q=1,
 				// and from BOTH of those states, verify ALL single-step & double-step input transitions:
 				//   - (E=1, D=d) ALWAYS settles uniquely to state(d) with output d (proves transparent, NOT edge-triggered!)
 				//   - (E=0, D=0) and (E=0, D=1) ALWAYS preserve output Q with zero oscillation (proves pure hold!)
-				// Test across ALL 2^nCount internal NAND states (nCount <= 12 -> <= 4096) for E=1!
+				// When qBarNandIdx >= 0, also proves Q_bar == !Q across every reachable state.
 				int totalStates = 1 << nCount;
 				int stable0 = -1, stable1 = -1;
 
@@ -3389,11 +3894,13 @@ namespace DLS.Simulation
 				{
 					if (!SettleNands(nCount, nandInA, nandInB, dataPin, enPin, 0, 1, init, out int s0)) return false;
 					if (((s0 >> outNandIdx) & 1) != 0) return false;
+					if (qBarNandIdx >= 0 && ((s0 >> qBarNandIdx) & 1) != 1) return false;
 					if (stable0 < 0) stable0 = s0;
 					else if (stable0 != s0) return false;
 
 					if (!SettleNands(nCount, nandInA, nandInB, dataPin, enPin, 1, 1, init, out int s1)) return false;
 					if (((s1 >> outNandIdx) & 1) != 1) return false;
+					if (qBarNandIdx >= 0 && ((s1 >> qBarNandIdx) & 1) != 0) return false;
 					if (stable1 < 0) stable1 = s1;
 					else if (stable1 != s1) return false;
 				}
@@ -3405,15 +3912,19 @@ namespace DLS.Simulation
 				{
 					if (!SettleNands(nCount, nandInA, nandInB, dataPin, enPin, q, 0, baseStates[q], out int hSame)) return false;
 					if (((hSame >> outNandIdx) & 1) != q) return false;
+					if (qBarNandIdx >= 0 && ((hSame >> qBarNandIdx) & 1) != (1 - q)) return false;
 
 					if (!SettleNands(nCount, nandInA, nandInB, dataPin, enPin, 1 - q, 0, hSame, out int hFlipD)) return false;
 					if (((hFlipD >> outNandIdx) & 1) != q) return false;
+					if (qBarNandIdx >= 0 && ((hFlipD >> qBarNandIdx) & 1) != (1 - q)) return false;
 
 					if (!SettleNands(nCount, nandInA, nandInB, dataPin, enPin, q, 0, hFlipD, out int hBack)) return false;
 					if (((hBack >> outNandIdx) & 1) != q) return false;
+					if (qBarNandIdx >= 0 && ((hBack >> qBarNandIdx) & 1) != (1 - q)) return false;
 
 					if (!SettleNands(nCount, nandInA, nandInB, dataPin, enPin, 1 - q, 0, baseStates[q], out int hDirectFlip)) return false;
 					if (((hDirectFlip >> outNandIdx) & 1) != q) return false;
+					if (qBarNandIdx >= 0 && ((hDirectFlip >> qBarNandIdx) & 1) != (1 - q)) return false;
 
 					// Verify that changing E: 0->1 while D=q keeps q, and while D=1-q changes to 1-q
 					if (!SettleNands(nCount, nandInA, nandInB, dataPin, enPin, q, 1, hSame, out int reSame) || reSame != baseStates[q]) return false;
@@ -3454,6 +3965,7 @@ namespace DLS.Simulation
 
 			static bool CollectPureNandNetwork(SimChip chip, List<SimChip> nands, Dictionary<SimChip, int> nandIndexMap, Dictionary<SimPin, SimPin> localDriver)
 			{
+				if (chip.IsLazy) chip.EnsureMaterialized();
 				for (int i = 0; i < chip.InputPins.Length; i++)
 				{
 					SimPin src = chip.InputPins[i];

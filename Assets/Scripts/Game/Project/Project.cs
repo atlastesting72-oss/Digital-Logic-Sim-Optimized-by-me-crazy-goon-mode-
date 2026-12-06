@@ -130,6 +130,7 @@ namespace DLS.Game
 			if (chipLibrary.TryGetChipDescription(subchip.Description.Name, out ChipDescription description))
 			{
 				SimChip simChipToView = ViewedChip.SimChip.GetSubChipFromID(subchip.ID);
+				simChipToView.EnsureMaterialized();
 
 				DevChipInstance viewChip = DevChipInstance.LoadFromDescriptionTest(description, chipLibrary).devChip;
 				viewChip.SetSimChip(simChipToView);

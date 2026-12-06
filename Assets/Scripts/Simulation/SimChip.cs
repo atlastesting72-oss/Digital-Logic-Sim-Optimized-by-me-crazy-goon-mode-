@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using DLS.Description;
+using DLS.Game;
 
 namespace DLS.Simulation
 {
@@ -26,6 +27,36 @@ namespace DLS.Simulation
 
 		// Lazily built lookup for chips with many subchips
 		Dictionary<int, SimChip> subChipLookup;
+
+		// Deferred internal subchip instantiation for pure collapsible leaf chips (LUTs / verified DLatch).
+		// Avoids allocating millions of unused internal NAND SimChip/SimPin objects inside giant RAMs;
+		// materialized transparently on demand if the user inspects this chip in View Mode.
+		internal ChipDescription lazyDesc;
+		internal ChipLibrary lazyLib;
+		volatile bool isLazy;
+		public bool IsLazy => isLazy;
+
+		internal void SetLazy(ChipDescription desc, ChipLibrary lib)
+		{
+			lazyDesc = desc;
+			lazyLib = lib;
+			isLazy = true;
+		}
+
+		public void EnsureMaterialized()
+		{
+			if (!isLazy) return;
+			lock (this)
+			{
+				if (lazyDesc == null) return; // already materialized or re-entrant inside AddConnection
+				ChipDescription d = lazyDesc;
+				ChipLibrary lib = lazyLib;
+				lazyDesc = null;
+				lazyLib = null;
+				Simulator.MaterializeLazySubChips(this, d, lib);
+				isLazy = false;
+			}
+		}
 
 		public SimChip()
 		{
@@ -307,6 +338,7 @@ namespace DLS.Simulation
 
 		public (bool success, SimChip chip) TryGetSubChipFromID(int id)
 		{
+			if (isLazy) EnsureMaterialized();
 			Dictionary<int, SimChip> lookup = subChipLookup;
 			if (lookup != null)
 			{
@@ -349,11 +381,13 @@ namespace DLS.Simulation
 
 		public bool TryGetSimPinFromAddressWithChip(PinAddress address, out SimPin pin, out SimChip chip)
 		{
+			if (isLazy) EnsureMaterialized();
 			return TryGetSimPinFast(address, GetOrBuildSubChipLookup(), out pin, out chip);
 		}
 
 		public bool TryGetSimPinFromAddress(PinAddress address, out SimPin pin)
 		{
+			if (isLazy) EnsureMaterialized();
 			return TryGetSimPinFast(address, GetOrBuildSubChipLookup(), out pin, out _);
 		}
 

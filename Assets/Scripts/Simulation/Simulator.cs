@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using DLS.Description;
@@ -42,11 +43,20 @@ namespace DLS.Simulation
 
 		static uint InitPcgSeed()
 		{
+			uint r;
 			lock (rng)
 			{
-				uint s = (uint)rng.Next();
-				return s == 0 ? 0x85EBCA6Bu : s;
+				r = (uint)rng.Next() ^ ((uint)rng.Next() << 16);
 			}
+			long ts = Stopwatch.GetTimestamp();
+			uint s = r ^ (uint)ts ^ (uint)(ts >> 32) ^ (uint)Guid.NewGuid().GetHashCode();
+			// Avalanche mix for full 32-bit entropy
+			s ^= s >> 16;
+			s *= 0x85EBCA6Bu;
+			s ^= s >> 13;
+			s *= 0xC2B2AE35u;
+			s ^= s >> 16;
+			return s == 0 ? 0x85EBCA6Bu : s;
 		}
 
 		static bool netlistFlushed;
@@ -68,6 +78,12 @@ namespace DLS.Simulation
 					{
 						nodeHint = compiledNetlist.NodeCount;
 						sigHint = compiledNetlist.SignalCount;
+					}
+					// Release old netlist before allocating the next one to avoid 2x peak RAM spikes on giant circuits
+					lock (netlistSyncLock)
+					{
+						compiledNetlist = null;
+						cachedInputPinsNetlist = null;
 					}
 				}
 
@@ -499,12 +515,31 @@ namespace DLS.Simulation
 
 		public static SimChip BuildSimChip(ChipDescription chipDesc, ChipLibrary library, int subChipID, uint[] internalState)
 		{
-			return BuildSimChipRecursive(chipDesc, library, subChipID, internalState);
+			Dictionary<string, bool> collapseCache = new Dictionary<string, bool>(ChipDescription.NameComparer);
+			bool isRoot = subChipID == -1;
+			return BuildSimChipRecursive(chipDesc, library, subChipID, internalState, isRoot, collapseCache);
 		}
 
-		// Recursively build full representation of chip from its description for simulation.
-		static SimChip BuildSimChipRecursive(ChipDescription chipDesc, ChipLibrary library, int subChipID, uint[] internalState)
+		// Recursively build simulation chip hierarchy.
+		// Non-root custom leaf chips verified as collapsible (pure LUT or transparent DLatch) have their first
+		// instance built normally to verify the template, and all subsequent instances created lazily as shell
+		// SimChips (external pins only). This saves 4x-10x memory and GC overhead inside large RAM/CPU designs;
+		// internal subchips are materialized transparently if ever inspected in View Mode.
+		static SimChip BuildSimChipRecursive(ChipDescription chipDesc, ChipLibrary library, int subChipID, uint[] internalState, bool isRoot, Dictionary<string, bool> collapseCache)
 		{
+			bool canCheckLazy = !isRoot
+				&& collapseCache != null
+				&& chipDesc.ChipType == ChipType.Custom
+				&& chipDesc.SubChips.Length > 0
+				&& !string.IsNullOrEmpty(chipDesc.Name);
+
+			if (canCheckLazy && collapseCache.TryGetValue(chipDesc.Name, out bool isCollapsible) && isCollapsible)
+			{
+				SimChip shell = new(chipDesc, subChipID, internalState, Array.Empty<SimChip>());
+				shell.SetLazy(chipDesc, library);
+				return shell;
+			}
+
 			SubChipDescription[] subDescs = chipDesc.SubChips;
 			SimChip[] subchips = subDescs.Length == 0 ? Array.Empty<SimChip>() : new SimChip[subDescs.Length];
 
@@ -512,7 +547,7 @@ namespace DLS.Simulation
 			{
 				SubChipDescription subchipDesc = subDescs[i];
 				ChipDescription subchipFullDesc = library.GetChipDescription(subchipDesc.Name);
-				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData);
+				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData, false, collapseCache);
 			}
 
 			SimChip simChip = new(chipDesc, subChipID, internalState, subchips);
@@ -522,7 +557,33 @@ namespace DLS.Simulation
 				simChip.AddConnectionsBatch(chipDesc.Wires);
 			}
 
+			if (canCheckLazy && !collapseCache.ContainsKey(chipDesc.Name))
+			{
+				collapseCache[chipDesc.Name] = SimCompiledNetlist.IsCollapsibleTemplate(simChip);
+			}
+
 			return simChip;
+		}
+
+		// Populate internal subchips and wires of a single lazily deferred SimChip (e.g. on View Mode entry)
+		internal static void MaterializeLazySubChips(SimChip target, ChipDescription chipDesc, ChipLibrary library)
+		{
+			SubChipDescription[] subDescs = chipDesc.SubChips;
+			SimChip[] subchips = subDescs.Length == 0 ? Array.Empty<SimChip>() : new SimChip[subDescs.Length];
+
+			for (int i = 0; i < subDescs.Length; i++)
+			{
+				SubChipDescription subchipDesc = subDescs[i];
+				ChipDescription subchipFullDesc = library.GetChipDescription(subchipDesc.Name);
+				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData, false, null);
+			}
+
+			target.SubChips = subchips;
+			WireDescription[] wires = chipDesc.Wires;
+			for (int i = 0; i < wires.Length; i++)
+			{
+				target.AddConnection(wires[i].SourcePinAddress, wires[i].TargetPinAddress);
+			}
 		}
 
 		public static void AddPin(SimChip simChip, int pinID, bool isInputPin, byte bitCount = 1)
