@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       backend:
-        description: 'Scripting backend (IL2CPP is fastest; Mono is a quick fallback)'
+        description: 'Scripting backend (IL2CPP is fastest; Mono builds in ~5 min)'
         required: true
         default: 'il2cpp'
         type: choice
@@ -16,7 +16,7 @@ jobs:
   build-linux:
     name: Build StandaloneLinux64 (${{ inputs.backend || 'il2cpp' }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Free runner disk space for Unity Docker image
@@ -47,8 +47,9 @@ jobs:
           open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
           '
 
-      - name: Cache Unity Library
-        uses: actions/cache@v4
+      - name: Restore Unity Library cache
+        id: cache-library
+        uses: actions/cache/restore@v4
         with:
           path: Library
           key: Library-Linux64-${{ inputs.backend || 'il2cpp' }}-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
@@ -70,18 +71,33 @@ jobs:
           buildsPath: build
           allowDirtyBuild: true
 
-      - name: Package tarball (preserves +x permissions)
+      - name: Fix Docker file ownership
+        if: always()
         run: |
-          ls -la build/StandaloneLinux64
-          if [ -f build/StandaloneLinux64/Digital-Logic-Sim ]; then
-            chmod +x build/StandaloneLinux64/Digital-Logic-Sim
+          sudo chown -R "$(id -u):$(id -g)" build Library 2>/dev/null || true
+
+      - name: Package tarball (preserves +x permissions, excludes IL2CPP debug dumps)
+        run: |
+          set -e
+          df -h /
+          BUILD_DIR="build/StandaloneLinux64"
+          if [ ! -d "$BUILD_DIR" ]; then
+            echo "Expected $BUILD_DIR not found; contents of build/:"
+            find build -maxdepth 2 -ls
+            exit 1
           fi
-          if [ -f build/StandaloneLinux64/Digital-Logic-Sim.x86_64 ]; then
-            chmod +x build/StandaloneLinux64/Digital-Logic-Sim.x86_64
-          fi
-          tar -czf Digital-Logic-Sim-Linux-x86_64-${{ inputs.backend || 'il2cpp' }}.tar.gz \
-            -C build/StandaloneLinux64 .
-          ls -lh Digital-Logic-Sim-Linux-x86_64-*.tar.gz
+          ls -la "$BUILD_DIR"
+          # Drop huge Unity-generated debug folders not needed to run the player
+          rm -rf "$BUILD_DIR"/*_BackUpThisFolder_ButDontShipItWithYourGame \
+                 "$BUILD_DIR"/*_BurstDebugInformation_DoNotShip
+          for bin in "$BUILD_DIR/Digital-Logic-Sim" "$BUILD_DIR/Digital-Logic-Sim.x86_64"; do
+            if [ -f "$bin" ]; then
+              chmod +x "$bin"
+            fi
+          done
+          OUT_FILE="Digital-Logic-Sim-Linux-x86_64-${{ inputs.backend || 'il2cpp' }}.tar.gz"
+          tar -czf "$OUT_FILE" -C "$BUILD_DIR" .
+          ls -lh "$OUT_FILE"
 
       - name: Upload Linux build artifact
         uses: actions/upload-artifact@v4
@@ -89,3 +105,11 @@ jobs:
           name: Digital-Logic-Sim-Linux-x86_64-${{ inputs.backend || 'il2cpp' }}
           path: Digital-Logic-Sim-Linux-x86_64-*.tar.gz
           retention-days: 30
+
+      - name: Save Unity Library cache
+        if: always() && steps.cache-library.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: Library
+          key: ${{ steps.cache-library.outputs.cache-primary-key }}
