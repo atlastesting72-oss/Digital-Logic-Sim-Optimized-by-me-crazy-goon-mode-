@@ -1,0 +1,135 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+namespace DLS.Description
+{
+	public static class ChipTypeHelper
+	{
+		const string mulSymbol = "\u00d7";
+
+		static readonly string[] NamesByType = CreateNamesArray();
+
+		static string[] CreateNamesArray()
+		{
+			ChipType[] values = (ChipType[])Enum.GetValues(typeof(ChipType));
+			int maxVal = 0;
+			for (int i = 0; i < values.Length; i++)
+			{
+				int v = (int)values[i];
+				if (v > maxVal) maxVal = v;
+			}
+
+			string[] arr = new string[maxVal + 1];
+			// ---- Basic Chips ----
+			arr[(int)ChipType.Nand] = "NAND";
+			arr[(int)ChipType.Clock] = "CLOCK";
+			arr[(int)ChipType.Pulse] = "PULSE";
+			arr[(int)ChipType.TriStateBuffer] = "3-STATE BUFFER";
+			// ---- Memory ----
+			arr[(int)ChipType.dev_Ram_8Bit] = "dev.RAM-8";
+			arr[(int)ChipType.Rom_256x16] = $"ROM 256{mulSymbol}16";
+			// ---- Split / Merge ----
+			arr[(int)ChipType.Split_4To1Bit] = "4-1BIT";
+			arr[(int)ChipType.Split_8To1Bit] = "8-1BIT";
+			arr[(int)ChipType.Split_8To4Bit] = "8-4BIT";
+			arr[(int)ChipType.Merge_4To8Bit] = "4-8BIT";
+			arr[(int)ChipType.Merge_1To8Bit] = "1-8BIT";
+			arr[(int)ChipType.Merge_1To4Bit] = "1-4BIT";
+			// ---- Displays -----
+			arr[(int)ChipType.DisplayRGB] = "RGB DISPLAY";
+			arr[(int)ChipType.DisplayDot] = "DOT DISPLAY";
+			arr[(int)ChipType.SevenSegmentDisplay] = "7-SEGMENT";
+			arr[(int)ChipType.DisplayLED] = "LED";
+			arr[(int)ChipType.Buzzer] = "BUZZER";
+			// ---- Inputs/Outputs ----
+			arr[(int)ChipType.In_1Bit] = "IN-1";
+			arr[(int)ChipType.In_4Bit] = "IN-4";
+			arr[(int)ChipType.In_8Bit] = "IN-8";
+			arr[(int)ChipType.Out_1Bit] = "OUT-1";
+			arr[(int)ChipType.Out_4Bit] = "OUT-4";
+			arr[(int)ChipType.Out_8Bit] = "OUT-8";
+			arr[(int)ChipType.Key] = "KEY";
+			// ---- Buses ----
+			arr[(int)ChipType.Bus_1Bit] = "BUS-1";
+			arr[(int)ChipType.Bus_4Bit] = "BUS-4";
+			arr[(int)ChipType.Bus_8Bit] = "BUS-8";
+			arr[(int)ChipType.BusTerminus_1Bit] = "BUS-TERMINUS-1";
+			arr[(int)ChipType.BusTerminus_4Bit] = "BUS-TERMINUS-4";
+			arr[(int)ChipType.BusTerminus_8Bit] = "BUS-TERMINUS-8";
+			return arr;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static string GetName(ChipType type)
+		{
+			uint idx = (uint)type;
+			if (idx < (uint)NamesByType.Length)
+			{
+				string name = NamesByType[idx];
+				if (name != null) return name;
+			}
+
+			throw new KeyNotFoundException("No name found for chip type: " + type);
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static bool IsBusType(ChipType type) => IsBusOriginType(type) || IsBusTerminusType(type);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static bool IsBusOriginType(ChipType type) => type is ChipType.Bus_1Bit or ChipType.Bus_4Bit or ChipType.Bus_8Bit;
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static bool IsBusTerminusType(ChipType type) => type is ChipType.BusTerminus_1Bit or ChipType.BusTerminus_4Bit or ChipType.BusTerminus_8Bit;
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static bool IsRomType(ChipType type) => type == ChipType.Rom_256x16;
+
+		public static ChipType GetCorrespondingBusTerminusType(ChipType type)
+		{
+			return type switch
+			{
+				ChipType.Bus_1Bit => ChipType.BusTerminus_1Bit,
+				ChipType.Bus_4Bit => ChipType.BusTerminus_4Bit,
+				ChipType.Bus_8Bit => ChipType.BusTerminus_8Bit,
+				_ => throw new Exception("No corresponding bus terminus found for type: " + type)
+			};
+		}
+
+		public static ChipType GetPinType(bool isInput, PinBitCount numBits)
+		{
+			if (isInput)
+			{
+				return numBits switch
+				{
+					PinBitCount.Bit1 => ChipType.In_1Bit,
+					PinBitCount.Bit4 => ChipType.In_4Bit,
+					PinBitCount.Bit8 => ChipType.In_8Bit,
+					_ => throw new Exception("No input pin type found for bitcount: " + numBits)
+				};
+			}
+
+			return numBits switch
+			{
+				PinBitCount.Bit1 => ChipType.Out_1Bit,
+				PinBitCount.Bit4 => ChipType.Out_4Bit,
+				PinBitCount.Bit8 => ChipType.Out_8Bit,
+				_ => throw new Exception("No output pin type found for bitcount: " + numBits)
+			};
+		}
+
+		public static (bool isInput, bool isOutput, PinBitCount numBits) IsInputOrOutputPin(ChipType type)
+		{
+			return type switch
+			{
+				ChipType.In_1Bit => (true, false, PinBitCount.Bit1),
+				ChipType.Out_1Bit => (false, true, PinBitCount.Bit1),
+				ChipType.In_4Bit => (true, false, PinBitCount.Bit4),
+				ChipType.Out_4Bit => (false, true, PinBitCount.Bit4),
+				ChipType.In_8Bit => (true, false, PinBitCount.Bit8),
+				ChipType.Out_8Bit => (false, true, PinBitCount.Bit8),
+				_ => (false, false, PinBitCount.Bit1)
+			};
+		}
+	}
+}

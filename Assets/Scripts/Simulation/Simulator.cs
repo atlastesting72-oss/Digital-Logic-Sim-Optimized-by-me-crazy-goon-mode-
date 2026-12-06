@@ -1,0 +1,680 @@
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using DLS.Description;
+using DLS.Game;
+using Random = System.Random;
+
+namespace DLS.Simulation
+{
+	public static class Simulator
+	{
+		public static readonly Random rng = new();
+		static readonly Stopwatch stopwatch = Stopwatch.StartNew();
+		public static int stepsPerClockTransition;
+		public static int simulationFrame;
+		static uint pcg_rngState = InitPcgSeed();
+
+		// When sim is first built, or whenever modified, it needs to rebuild the compiled flat netlist
+		public static bool needsOrderPass;
+
+		// Every n frames the simulation permits some random modifications to traversal order of sequential chips (to randomize outcome of race conditions)
+		public static bool canDynamicReorderThisFrame;
+
+		static SimChip prevRootSimChip;
+		static SimCompiledNetlist compiledNetlist;
+		static readonly object netlistSyncLock = new();
+
+		// Cached dev-input pin -> signal mappings (rebuilt only when inputPins array reference or netlist changes)
+		static DevPinInstance[] cachedInputPinsArray;
+		static SimCompiledNetlist cachedInputPinsNetlist;
+		static int[] cachedInputSignalIndices = Array.Empty<int>();
+		static SimPin[] cachedInputSimPins = Array.Empty<SimPin>();
+
+		static double elapsedSecondsOld;
+		static double deltaTime;
+		static SimAudio audioState;
+
+		// Modifications to the sim are made from the main thread, but only applied on the sim thread to avoid conflicts
+		static readonly ConcurrentQueue<SimModifyCommand> modificationQueue = new();
+
+		static uint InitPcgSeed()
+		{
+			lock (rng)
+			{
+				uint s = (uint)rng.Next();
+				return s == 0 ? 0x85EBCA6Bu : s;
+			}
+		}
+
+		static bool netlistFlushed;
+
+		static void EnsureNetlistCompiled(SimChip rootSimChip)
+		{
+			if (rootSimChip != prevRootSimChip || needsOrderPass || compiledNetlist == null || compiledNetlist.RootChip != rootSimChip)
+			{
+				// Preserve live latch/register states if switching away from an active chip or externally flagged for reorder
+				if (compiledNetlist != null && !netlistFlushed)
+				{
+					compiledNetlist.FlushAllSignalsToSimChips();
+				}
+
+				SimCompiledNetlist next = SimCompiledNetlist.Compile(rootSimChip);
+				lock (netlistSyncLock)
+				{
+					compiledNetlist = next;
+					prevRootSimChip = rootSimChip;
+					needsOrderPass = false;
+					netlistFlushed = false;
+					cachedInputPinsNetlist = null;
+				}
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		static void SyncPlayerInputPins(SimCompiledNetlist netlist, SimChip rootSimChip, DevPinInstance[] inputPins)
+		{
+			if (inputPins == null || inputPins.Length == 0) return;
+
+			if (!ReferenceEquals(cachedInputPinsArray, inputPins) || !ReferenceEquals(cachedInputPinsNetlist, netlist))
+			{
+				RebuildInputPinCache(netlist, rootSimChip, inputPins);
+			}
+
+			int[] sigIndices = cachedInputSignalIndices;
+			SimPin[] simPins = cachedInputSimPins;
+			int len = inputPins.Length;
+
+			for (int i = 0; i < len; i++)
+			{
+				PinInstance p = inputPins[i].Pin;
+				uint playerState = p.PlayerInputState;
+				p.State = playerState;
+
+				int sig = sigIndices[i];
+				if (sig >= 0)
+				{
+					netlist.SetRootInputSignal(sig, playerState);
+					SimPin sp = simPins[i];
+					if (sp != null) sp.State = playerState;
+				}
+			}
+		}
+
+		static void RebuildInputPinCache(SimCompiledNetlist netlist, SimChip rootSimChip, DevPinInstance[] inputPins)
+		{
+			int len = inputPins.Length;
+			int[] sigIndices = new int[len];
+			SimPin[] simPins = new SimPin[len];
+
+			for (int i = 0; i < len; i++)
+			{
+				DevPinInstance input = inputPins[i];
+				if (netlist.TryGetRootInputSignal(input.Pin.Address.PinOwnerID, out int sig))
+				{
+					sigIndices[i] = sig;
+					rootSimChip.TryGetSimPinFromAddress(input.Pin.Address, out simPins[i]);
+				}
+				else
+				{
+					sigIndices[i] = -1;
+				}
+			}
+
+			cachedInputSignalIndices = sigIndices;
+			cachedInputSimPins = simPins;
+			cachedInputPinsArray = inputPins;
+			cachedInputPinsNetlist = netlist;
+		}
+
+		public static void RunSimulationStep(SimChip rootSimChip, DevPinInstance[] inputPins, SimAudio audioState)
+		{
+			Simulator.audioState = audioState;
+			EnsureNetlistCompiled(rootSimChip);
+			SimCompiledNetlist netlist = compiledNetlist;
+
+			bool trackAudio = audioState != null && (netlist.HasBuzzers || audioState.HasActiveOrSmoothing);
+			if (trackAudio) audioState.InitFrame();
+
+			canDynamicReorderThisFrame = simulationFrame % 100 == 0;
+			simulationFrame++;
+
+			SyncPlayerInputPins(netlist, rootSimChip, inputPins);
+			ulong keyMask = SimKeyboardHelper.CurrentMask;
+			netlist.StepOneTick(simulationFrame, stepsPerClockTransition, keyMask, audioState, trackAudio);
+
+			if (trackAudio) UpdateAudioState();
+		}
+
+		// Execute multiple simulation steps in a tight batch (amortizes input sync, key snapshot, and audio timing)
+		public static int RunSimulationBatch(SimChip rootSimChip, DevPinInstance[] inputPins, SimAudio audioState, int stepCount)
+		{
+			if (stepCount <= 1)
+			{
+				if (stepCount == 1) RunSimulationStep(rootSimChip, inputPins, audioState);
+				return stepCount > 0 ? 1 : 0;
+			}
+
+			Simulator.audioState = audioState;
+			EnsureNetlistCompiled(rootSimChip);
+			SimCompiledNetlist netlist = compiledNetlist;
+
+			bool trackAudio = audioState != null && (netlist.HasBuzzers || audioState.HasActiveOrSmoothing);
+			if (trackAudio) audioState.InitFrame();
+
+			SyncPlayerInputPins(netlist, rootSimChip, inputPins);
+			ulong keyMask = SimKeyboardHelper.CurrentMask;
+
+			int frame = simulationFrame;
+			int executed = netlist.StepBatch(ref frame, stepsPerClockTransition, keyMask, audioState, stepCount);
+			simulationFrame = frame;
+			canDynamicReorderThisFrame = (frame % 100) == 0;
+
+			if (trackAudio) UpdateAudioState();
+			return executed;
+		}
+
+		// Synchronize live flat signal values into the currently viewed SimChip (and any embedded displays).
+		// Called once per render frame from DevChipInstance.UpdateStateFromSim (and debug inspector).
+		public static void SyncViewedChip(SimChip viewedSimChip)
+		{
+			SimCompiledNetlist netlist = compiledNetlist;
+			if (netlist != null && viewedSimChip != null)
+			{
+				netlist.SyncObservedChip(viewedSimChip);
+			}
+		}
+
+		// Notify flat simulator that a builtin chip's InternalState was modified externally (ROM edit, Key bind, Pulse width)
+		public static void NotifyChipInternalStateChanged(SimChip chip)
+		{
+			SimCompiledNetlist netlist = compiledNetlist;
+			if (netlist != null && chip != null)
+			{
+				netlist.MarkChipInternalStateDirty(chip);
+			}
+		}
+
+		// Diagnostic counts for the currently compiled netlist
+		public static (int nodes, int signals, int lutInstances) GetCompiledStats()
+		{
+			SimCompiledNetlist netlist = compiledNetlist;
+			return netlist != null ? (netlist.NodeCount, netlist.SignalCount, netlist.LutInstanceCount) : (0, 0, 0);
+		}
+
+		public static void UpdateInPausedState()
+		{
+			if (audioState != null && audioState.HasActiveOrSmoothing)
+			{
+				audioState.InitFrame();
+				UpdateAudioState();
+			}
+		}
+
+		static void UpdateAudioState()
+		{
+			double elapsedSeconds = stopwatch.Elapsed.TotalSeconds;
+			deltaTime = simulationFrame <= 1 ? 0 : elapsedSeconds - elapsedSecondsOld;
+			elapsedSecondsOld = elapsedSeconds;
+			audioState.NotifyAllNotesRegistered(deltaTime);
+		}
+
+		public static void UpdateKeyboardInputFromMainThread()
+		{
+			SimKeyboardHelper.RefreshInputState();
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		internal static uint NextRandomUInt()
+		{
+			uint state = pcg_rngState;
+			pcg_rngState = state * 747796405u + 2891336453u;
+			uint word = ((state >> (int)((state >> 28) + 4)) ^ state) * 277803737u;
+			return (word >> 22) ^ word;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static bool RandomBool()
+		{
+			return (NextRandomUInt() & 0x80000000u) == 0;
+		}
+
+		// Also used by on-demand View Mode combinational evaluation for LUT-collapsed subchips
+		internal static void ProcessBuiltinChip(SimChip chip)
+		{
+			switch (chip.ChipType)
+			{
+				// ---- Process Built-in chips ----
+				case ChipType.Nand:
+				{
+					uint nandOp = 1u ^ (chip.InputPins[0].State & chip.InputPins[1].State);
+					chip.OutputPins[0].State = nandOp & 1u;
+					break;
+				}
+				case ChipType.Clock:
+				{
+					bool high = stepsPerClockTransition != 0 && ((simulationFrame / stepsPerClockTransition) & 1) == 0;
+					chip.OutputPins[0].State = high ? PinState.LogicHigh : PinState.LogicLow;
+					break;
+				}
+				case ChipType.Pulse:
+				{
+					const int pulseDurationIndex = 0;
+					const int pulseTicksRemainingIndex = 1;
+					const int pulseInputOldIndex = 2;
+
+					uint inputState = chip.InputPins[0].State;
+					bool pulseInputHigh = PinState.FirstBitHigh(inputState);
+					uint pulseTicksRemaining = chip.InternalState[pulseTicksRemainingIndex];
+
+					if (pulseTicksRemaining == 0)
+					{
+						bool isRisingEdge = pulseInputHigh && chip.InternalState[pulseInputOldIndex] == 0;
+						if (isRisingEdge)
+						{
+							pulseTicksRemaining = chip.InternalState[pulseDurationIndex];
+							chip.InternalState[pulseTicksRemainingIndex] = pulseTicksRemaining;
+						}
+					}
+
+					uint outputState = PinState.LogicLow;
+					if (pulseTicksRemaining > 0)
+					{
+						chip.InternalState[1]--;
+						outputState = PinState.LogicHigh;
+					}
+					else if (PinState.GetTristateFlags(inputState) != 0)
+					{
+						PinState.SetAllDisconnected(ref outputState);
+					}
+
+					chip.OutputPins[0].State = outputState;
+					chip.InternalState[pulseInputOldIndex] = pulseInputHigh ? 1u : 0;
+
+					break;
+				}
+				case ChipType.Split_4To1Bit:
+				{
+					uint inState4Bit = chip.InputPins[0].State;
+					chip.OutputPins[0].State = (inState4Bit >> 3) & PinState.SingleBitMask;
+					chip.OutputPins[1].State = (inState4Bit >> 2) & PinState.SingleBitMask;
+					chip.OutputPins[2].State = (inState4Bit >> 1) & PinState.SingleBitMask;
+					chip.OutputPins[3].State = inState4Bit & PinState.SingleBitMask;
+					break;
+				}
+				case ChipType.Merge_1To4Bit:
+				{
+					uint stateA = chip.InputPins[3].State & PinState.SingleBitMask; // lsb
+					uint stateB = chip.InputPins[2].State & PinState.SingleBitMask;
+					uint stateC = chip.InputPins[1].State & PinState.SingleBitMask;
+					uint stateD = chip.InputPins[0].State & PinState.SingleBitMask;
+					chip.OutputPins[0].State = stateA | (stateB << 1) | (stateC << 2) | (stateD << 3);
+					break;
+				}
+				case ChipType.Merge_1To8Bit:
+				{
+					uint stateA = chip.InputPins[7].State & PinState.SingleBitMask; // lsb
+					uint stateB = chip.InputPins[6].State & PinState.SingleBitMask;
+					uint stateC = chip.InputPins[5].State & PinState.SingleBitMask;
+					uint stateD = chip.InputPins[4].State & PinState.SingleBitMask;
+					uint stateE = chip.InputPins[3].State & PinState.SingleBitMask;
+					uint stateF = chip.InputPins[2].State & PinState.SingleBitMask;
+					uint stateG = chip.InputPins[1].State & PinState.SingleBitMask;
+					uint stateH = chip.InputPins[0].State & PinState.SingleBitMask;
+					chip.OutputPins[0].State = stateA | (stateB << 1) | (stateC << 2) | (stateD << 3) | (stateE << 4) | (stateF << 5) | (stateG << 6) | (stateH << 7);
+					break;
+				}
+				case ChipType.Merge_4To8Bit:
+				{
+					PinState.Set8BitFrom4BitSources(ref chip.OutputPins[0].State, chip.InputPins[1].State, chip.InputPins[0].State);
+					break;
+				}
+				case ChipType.Split_8To4Bit:
+				{
+					uint in8 = chip.InputPins[0].State;
+					PinState.Set4BitFrom8BitSource(ref chip.OutputPins[0].State, in8, false);
+					PinState.Set4BitFrom8BitSource(ref chip.OutputPins[1].State, in8, true);
+					break;
+				}
+				case ChipType.Split_8To1Bit:
+				{
+					uint in8 = chip.InputPins[0].State;
+					chip.OutputPins[0].State = (in8 >> 7) & PinState.SingleBitMask;
+					chip.OutputPins[1].State = (in8 >> 6) & PinState.SingleBitMask;
+					chip.OutputPins[2].State = (in8 >> 5) & PinState.SingleBitMask;
+					chip.OutputPins[3].State = (in8 >> 4) & PinState.SingleBitMask;
+					chip.OutputPins[4].State = (in8 >> 3) & PinState.SingleBitMask;
+					chip.OutputPins[5].State = (in8 >> 2) & PinState.SingleBitMask;
+					chip.OutputPins[6].State = (in8 >> 1) & PinState.SingleBitMask;
+					chip.OutputPins[7].State = in8 & PinState.SingleBitMask;
+					break;
+				}
+				case ChipType.TriStateBuffer:
+				{
+					if (PinState.FirstBitHigh(chip.InputPins[1].State)) chip.OutputPins[0].State = chip.InputPins[0].State;
+					else PinState.SetAllDisconnected(ref chip.OutputPins[0].State);
+					break;
+				}
+				case ChipType.Key:
+				{
+					bool isHeld = SimKeyboardHelper.KeyIsHeld((char)chip.InternalState[0]);
+					chip.OutputPins[0].State = isHeld ? PinState.LogicHigh : PinState.LogicLow;
+					break;
+				}
+				case ChipType.DisplayRGB:
+				{
+					const int addressSpace = 256;
+					uint address = chip.InputPins[0].State & 0xFFu;
+					uint clockPin = chip.InputPins[7].State;
+
+					bool clockHigh = PinState.FirstBitHigh(clockPin);
+					bool isRisingEdge = clockHigh && chip.InternalState[addressSpace * 2] == 0;
+					chip.InternalState[addressSpace * 2] = clockHigh ? 1u : 0;
+
+					if (isRisingEdge)
+					{
+						if (PinState.FirstBitHigh(chip.InputPins[4].State))
+						{
+							Array.Clear(chip.InternalState, addressSpace, addressSpace);
+						}
+						else if (PinState.FirstBitHigh(chip.InputPins[5].State))
+						{
+							uint data = (uint)(PinState.GetBitStates(chip.InputPins[1].State)
+								| (PinState.GetBitStates(chip.InputPins[2].State) << 4)
+								| (PinState.GetBitStates(chip.InputPins[3].State) << 8));
+							chip.InternalState[address + addressSpace] = data;
+						}
+
+						if (PinState.FirstBitHigh(chip.InputPins[6].State))
+						{
+							Array.Copy(chip.InternalState, addressSpace, chip.InternalState, 0, addressSpace);
+						}
+					}
+
+					uint colData = chip.InternalState[address];
+					chip.OutputPins[0].State = colData & 0b1111u;
+					chip.OutputPins[1].State = (colData >> 4) & 0b1111u;
+					chip.OutputPins[2].State = (colData >> 8) & 0b1111u;
+					break;
+				}
+				case ChipType.DisplayDot:
+				{
+					const int addressSpace = 256;
+					uint address = chip.InputPins[0].State & 0xFFu;
+					uint clockPin = chip.InputPins[5].State;
+
+					bool clockHigh = PinState.FirstBitHigh(clockPin);
+					bool isRisingEdge = clockHigh && chip.InternalState[addressSpace * 2] == 0;
+					chip.InternalState[addressSpace * 2] = clockHigh ? 1u : 0;
+
+					if (isRisingEdge)
+					{
+						if (PinState.FirstBitHigh(chip.InputPins[2].State))
+						{
+							Array.Clear(chip.InternalState, addressSpace, addressSpace);
+						}
+						else if (PinState.FirstBitHigh(chip.InputPins[3].State))
+						{
+							chip.InternalState[address + addressSpace] = PinState.GetBitStates(chip.InputPins[1].State);
+						}
+
+						if (PinState.FirstBitHigh(chip.InputPins[4].State))
+						{
+							Array.Copy(chip.InternalState, addressSpace, chip.InternalState, 0, addressSpace);
+						}
+					}
+
+					chip.OutputPins[0].State = (ushort)chip.InternalState[address];
+					break;
+				}
+				case ChipType.dev_Ram_8Bit:
+				{
+					uint address = chip.InputPins[0].State & 0xFFu;
+					uint clockPin = chip.InputPins[4].State;
+
+					bool clockHigh = PinState.FirstBitHigh(clockPin);
+					bool isRisingEdge = clockHigh && chip.InternalState[256] == 0;
+					chip.InternalState[256] = clockHigh ? 1u : 0;
+
+					if (isRisingEdge)
+					{
+						if (PinState.FirstBitHigh(chip.InputPins[3].State))
+						{
+							Array.Clear(chip.InternalState, 0, 256);
+						}
+						else if (PinState.FirstBitHigh(chip.InputPins[2].State))
+						{
+							chip.InternalState[address] = PinState.GetBitStates(chip.InputPins[1].State);
+						}
+					}
+
+					chip.OutputPins[0].State = (ushort)chip.InternalState[address];
+					break;
+				}
+				case ChipType.Rom_256x16:
+				{
+					uint address = chip.InputPins[0].State & 0xFFu;
+					uint data = chip.InternalState[address];
+					chip.OutputPins[0].State = (data >> 8) & 0xFFu;
+					chip.OutputPins[1].State = data & 0xFFu;
+					break;
+				}
+				case ChipType.Buzzer:
+				{
+					int freqIndex = PinState.GetBitStates(chip.InputPins[0].State);
+					uint volumeIndex = PinState.GetBitStates(chip.InputPins[1].State);
+					audioState?.RegisterNote(freqIndex, volumeIndex);
+					break;
+				}
+				// ---- Bus types ----
+				default:
+				{
+					if (ChipTypeHelper.IsBusOriginType(chip.ChipType))
+					{
+						chip.OutputPins[0].State = chip.InputPins[0].State;
+					}
+
+					break;
+				}
+			}
+		}
+
+		public static SimChip BuildSimChip(ChipDescription chipDesc, ChipLibrary library)
+		{
+			return BuildSimChip(chipDesc, library, -1, null);
+		}
+
+		public static SimChip BuildSimChip(ChipDescription chipDesc, ChipLibrary library, int subChipID, uint[] internalState)
+		{
+			return BuildSimChipRecursive(chipDesc, library, subChipID, internalState);
+		}
+
+		// Recursively build full representation of chip from its description for simulation.
+		static SimChip BuildSimChipRecursive(ChipDescription chipDesc, ChipLibrary library, int subChipID, uint[] internalState)
+		{
+			SubChipDescription[] subDescs = chipDesc.SubChips;
+			SimChip[] subchips = subDescs.Length == 0 ? Array.Empty<SimChip>() : new SimChip[subDescs.Length];
+
+			for (int i = 0; i < subDescs.Length; i++)
+			{
+				SubChipDescription subchipDesc = subDescs[i];
+				ChipDescription subchipFullDesc = library.GetChipDescription(subchipDesc.Name);
+				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData);
+			}
+
+			SimChip simChip = new(chipDesc, subChipID, internalState, subchips);
+
+			if (chipDesc.Wires.Length > 0)
+			{
+				simChip.AddConnectionsBatch(chipDesc.Wires);
+			}
+
+			return simChip;
+		}
+
+		public static void AddPin(SimChip simChip, int pinID, bool isInputPin, byte bitCount = 1)
+		{
+			SimModifyCommand command = new()
+			{
+				type = SimModifyCommand.ModificationType.AddPin,
+				modifyTarget = simChip,
+				simPinToAdd = new SimPin(pinID, isInputPin, simChip, bitCount),
+				pinIsInputPin = isInputPin
+			};
+			modificationQueue.Enqueue(command);
+		}
+
+		public static void RemovePin(SimChip simChip, int pinID)
+		{
+			SimModifyCommand command = new()
+			{
+				type = SimModifyCommand.ModificationType.RemovePin,
+				modifyTarget = simChip,
+				removePinID = pinID
+			};
+			modificationQueue.Enqueue(command);
+		}
+
+		public static void AddSubChip(SimChip simChip, ChipDescription desc, ChipLibrary chipLibrary, int subChipID, uint[] subChipInternalData)
+		{
+			SimModifyCommand command = new()
+			{
+				type = SimModifyCommand.ModificationType.AddSubchip,
+				modifyTarget = simChip,
+				chipDesc = desc,
+				lib = chipLibrary,
+				subChipID = subChipID,
+				subChipInternalData = subChipInternalData
+			};
+			modificationQueue.Enqueue(command);
+		}
+
+		public static void AddConnection(SimChip simChip, PinAddress source, PinAddress target)
+		{
+			SimModifyCommand command = new()
+			{
+				type = SimModifyCommand.ModificationType.AddConnection,
+				modifyTarget = simChip,
+				sourcePinAddress = source,
+				targetPinAddress = target
+			};
+			modificationQueue.Enqueue(command);
+		}
+
+		public static void RemoveConnection(SimChip simChip, PinAddress source, PinAddress target)
+		{
+			SimModifyCommand command = new()
+			{
+				type = SimModifyCommand.ModificationType.RemoveConnection,
+				modifyTarget = simChip,
+				sourcePinAddress = source,
+				targetPinAddress = target
+			};
+			modificationQueue.Enqueue(command);
+		}
+
+		public static void RemoveSubChip(SimChip simChip, int id)
+		{
+			SimModifyCommand command = new()
+			{
+				type = SimModifyCommand.ModificationType.RemoveSubChip,
+				modifyTarget = simChip,
+				removeSubChipID = id
+			};
+			modificationQueue.Enqueue(command);
+		}
+
+		// Note: this should only be called from the sim thread
+		public static void ApplyModifications()
+		{
+			bool anyApplied = false;
+
+			while (modificationQueue.TryDequeue(out SimModifyCommand cmd))
+			{
+				if (!anyApplied)
+				{
+					anyApplied = true;
+					// Flush live flat signal states back to SimPin.State so latches/registers keep state across live edits
+					compiledNetlist?.FlushAllSignalsToSimChips();
+					netlistFlushed = true;
+					needsOrderPass = true;
+				}
+
+				if (cmd.type == SimModifyCommand.ModificationType.AddSubchip)
+				{
+					SimChip newSubChip = BuildSimChip(cmd.chipDesc, cmd.lib, cmd.subChipID, cmd.subChipInternalData);
+					cmd.modifyTarget.AddSubChip(newSubChip);
+				}
+				else if (cmd.type == SimModifyCommand.ModificationType.RemoveSubChip)
+				{
+					cmd.modifyTarget.RemoveSubChip(cmd.removeSubChipID);
+				}
+				else if (cmd.type == SimModifyCommand.ModificationType.AddConnection)
+				{
+					cmd.modifyTarget.AddConnection(cmd.sourcePinAddress, cmd.targetPinAddress);
+				}
+				else if (cmd.type == SimModifyCommand.ModificationType.RemoveConnection)
+				{
+					cmd.modifyTarget.RemoveConnection(cmd.sourcePinAddress, cmd.targetPinAddress);
+				}
+				else if (cmd.type == SimModifyCommand.ModificationType.AddPin)
+				{
+					cmd.modifyTarget.AddPin(cmd.simPinToAdd, cmd.pinIsInputPin);
+				}
+				else if (cmd.type == SimModifyCommand.ModificationType.RemovePin)
+				{
+					cmd.modifyTarget.RemovePin(cmd.removePinID);
+				}
+			}
+
+			if (anyApplied)
+			{
+				cachedInputPinsNetlist = null;
+			}
+		}
+
+		public static void Reset()
+		{
+			simulationFrame = 0;
+			pcg_rngState = InitPcgSeed();
+			prevRootSimChip = null;
+			compiledNetlist = null;
+			cachedInputPinsArray = null;
+			cachedInputPinsNetlist = null;
+			cachedInputSignalIndices = Array.Empty<int>();
+			cachedInputSimPins = Array.Empty<SimPin>();
+			needsOrderPass = true;
+			netlistFlushed = false;
+			modificationQueue?.Clear();
+			stopwatch.Restart();
+			elapsedSecondsOld = 0;
+		}
+
+		struct SimModifyCommand
+		{
+			public enum ModificationType
+			{
+				AddSubchip,
+				RemoveSubChip,
+				AddConnection,
+				RemoveConnection,
+				AddPin,
+				RemovePin
+			}
+
+			public ModificationType type;
+			public SimChip modifyTarget;
+			public ChipDescription chipDesc;
+			public ChipLibrary lib;
+			public int subChipID;
+			public uint[] subChipInternalData;
+			public PinAddress sourcePinAddress;
+			public PinAddress targetPinAddress;
+			public SimPin simPinToAdd;
+			public bool pinIsInputPin;
+			public int removePinID;
+			public int removeSubChipID;
+		}
+	}
+}
