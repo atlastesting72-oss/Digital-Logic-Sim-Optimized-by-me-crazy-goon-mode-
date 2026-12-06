@@ -22,7 +22,66 @@ namespace DLS.SaveSystem
 		{
 			ProjectDescription projectDescription = LoadProjectDescription(projectName);
 			ChipLibrary chipLibrary = LoadChipLibrary(projectDescription);
+			EnsureNewBuiltinsInCollections(projectDescription, chipLibrary);
 			return new Project(projectDescription, chipLibrary);
+		}
+
+		// Ensure newly added built-in chips appear in the expected collections of existing saved projects
+		// (skips any chip already placed in a collection or shadowed by a player custom chip of the same name).
+		static void EnsureNewBuiltinsInCollections(ProjectDescription desc, ChipLibrary lib)
+		{
+			if (desc.ChipCollections == null) return;
+
+			(string colName, ChipType type)[] additions =
+			{
+				("BASIC", ChipType.Keyboard),
+				("BASIC", ChipType.Rng_8Bit),
+				("BASIC", ChipType.Halt),
+				("BASIC", ChipType.Const_Low),
+				("BASIC", ChipType.Const_High),
+				("DISPLAY", ChipType.DisplayDot_128x64),
+				("DISPLAY", ChipType.DisplayRGB_64x64),
+				("AUDIO", ChipType.Buzzer),
+				("MEMORY", ChipType.Rom_4Kx8),
+				("MEMORY", ChipType.Rom_64Kx8),
+				("MEMORY", ChipType.Ram_256x8),
+				("MEMORY", ChipType.Ram_4Kx8),
+				("MEMORY", ChipType.Ram_128Kx8),
+				("MEMORY", ChipType.Ram_1Mx8)
+			};
+
+			HashSet<string> existing = new(ChipDescription.NameComparer);
+			Dictionary<string, ChipCollection> colByName = new(ChipDescription.NameComparer);
+
+			for (int i = 0; i < desc.ChipCollections.Count; i++)
+			{
+				ChipCollection col = desc.ChipCollections[i];
+				colByName[col.Name] = col;
+				for (int j = 0; j < col.Chips.Count; j++) existing.Add(col.Chips[j]);
+			}
+
+			HashSet<ChipCollection> modified = new();
+			for (int i = 0; i < additions.Length; i++)
+			{
+				string name = ChipTypeHelper.GetName(additions[i].type);
+				if (!lib.IsBuiltinChip(name) || existing.Contains(name)) continue;
+
+				if (!colByName.TryGetValue(additions[i].colName, out ChipCollection target))
+				{
+					target = new ChipCollection(additions[i].colName);
+					desc.ChipCollections.Add(target);
+					colByName[target.Name] = target;
+				}
+
+				target.Chips.Add(name);
+				existing.Add(name);
+				modified.Add(target);
+			}
+
+			foreach (ChipCollection col in modified)
+			{
+				col.UpdateDisplayStrings();
+			}
 		}
 
 		public static bool ProjectExists(string projectName)

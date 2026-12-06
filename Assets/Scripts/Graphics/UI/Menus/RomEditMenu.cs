@@ -44,6 +44,12 @@ namespace DLS.Graphics
 
 		public static void DrawMenu()
 		{
+			if (MemoryFilePopup.IsOpen)
+			{
+				MemoryFilePopup.Draw();
+				return;
+			}
+
 			MenuHelper.DrawBackgroundOverlay();
 
 			// ---- Draw ROM contents ----
@@ -88,6 +94,8 @@ namespace DLS.Graphics
 
 				int copyPasteButtonIndex = MenuHelper.DrawButtonPair("COPY ALL", "PASTE ALL", buttonTopleft, sidePanelSize.x, false);
 				buttonTopleft = UI.PrevBounds.BottomLeft + Vector2.down * buttonSpacing;
+				bool openFileIO = UI.Button("IMPORT / EXPORT", MenuHelper.Theme.ButtonTheme, buttonTopleft, new Vector2(sidePanelSize.x, 0), true, false, true, Anchor.TopLeft);
+				buttonTopleft = UI.PrevBounds.BottomLeft + Vector2.down * buttonSpacing;
 				bool clearAll = UI.Button("CLEAR ALL", MenuHelper.Theme.ButtonTheme, buttonTopleft, new Vector2(sidePanelSize.x, 0), true, false, true, Anchor.TopLeft);
 				buttonTopleft = UI.PrevBounds.BottomLeft + Vector2.down * (buttonSpacing * 2f);
 				MenuHelper.CancelConfirmResult result = MenuHelper.DrawCancelConfirmButtons(buttonTopleft, sidePanelSize.x, false, false);
@@ -97,6 +105,7 @@ namespace DLS.Graphics
 				// ---- Handle button inputs ----
 				if (copyPasteButtonIndex == 0) CopyAll();
 				else if (copyPasteButtonIndex == 1) PasteAll();
+				else if (openFileIO) OpenFilePopup();
 				else if (clearAll) ClearAll();
 
 				if (result == MenuHelper.CancelConfirmResult.Cancel || KeyboardShortcuts.CancelShortcutTriggered)
@@ -337,8 +346,37 @@ namespace DLS.Graphics
 			UI.OverridePreviousBounds(entryBounds);
 		}
 
+		static void OpenFilePopup()
+		{
+			string title = romChip != null ? romChip.Description.Name : "ROM 256\u00d716";
+			MemoryFilePopup.OpenForWords16(
+				title,
+				RowCount,
+				true,
+				idx =>
+				{
+					if (idx < 0 || idx >= IDS_inputRow.Length) return 0;
+					InputFieldState state = UI.GetInputFieldState(IDS_inputRow[idx]);
+					TryParseDisplayStringToUInt(state.text, dataDisplayMode, ActiveRomDataBitCount, out uint v);
+					return (ushort)(v & 0xFFFFu);
+				},
+				words =>
+				{
+					for (int i = 0; i < words.Count; i++)
+					{
+						int a = words[i].Address;
+						if (a >= 0 && a < IDS_inputRow.Length)
+						{
+							InputFieldState state = UI.GetInputFieldState(IDS_inputRow[a]);
+							state.SetText(UIntToDisplayString(words[i].Value, dataDisplayMode, ActiveRomDataBitCount), false);
+						}
+					}
+				});
+		}
+
 		public static void OnMenuOpened()
 		{
+			MemoryFilePopup.Close();
 			romChip = (SubChipInstance)ContextMenu.interactionContext;
 			RowCount = romChip.InternalData.Length;
 			ActiveRomDataBitCount = 16; //
@@ -368,7 +406,7 @@ namespace DLS.Graphics
 
 		public static void Reset()
 		{
-			//dataDisplayModeIndex = 0;
+			MemoryFilePopup.Close();
 		}
 
 		enum DataDisplayMode

@@ -214,7 +214,48 @@ namespace DLS.Simulation
 			}
 		}
 
-		// Notify flat simulator that a builtin chip's InternalState was modified externally (ROM edit, Key bind, Pulse width)
+		// Lock-free breakpoint request set by HALT chips on rising edge
+		static int haltRequested;
+
+		public static bool IsHaltRequested
+		{
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			get => System.Threading.Volatile.Read(ref haltRequested) != 0;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static void TriggerHaltBreakpoint() => System.Threading.Volatile.Write(ref haltRequested, 1);
+
+		public static bool ConsumeHaltRequest() => System.Threading.Interlocked.Exchange(ref haltRequested, 0) != 0;
+
+		// Read the live address currently applied to a built-in RAM or byte ROM chip (for live inspector highlighting)
+		public static bool TryGetRamCurrentAddress(SimChip chip, out int address)
+		{
+			address = 0;
+			if (chip == null) return false;
+			SimCompiledNetlist netlist = compiledNetlist;
+			if (netlist != null && netlist.TryGetLiveRamAddress(chip, out address))
+			{
+				return true;
+			}
+
+			int byteCount = ChipTypeHelper.GetByteMemorySize(chip.ChipType);
+			if (byteCount <= 0) return false;
+			uint mask = (uint)(byteCount - 1);
+			int inLen = chip.InputPins.Length;
+			uint raw = inLen switch
+			{
+				2 => ((chip.InputPins[0].State & 0xFFu) << 8) | (chip.InputPins[1].State & 0xFFu),
+				5 => chip.InputPins[0].State & 0xFFu,
+				6 => ((chip.InputPins[0].State & 0xFu) << 8) | (chip.InputPins[1].State & 0xFFu),
+				7 => ((chip.InputPins[0].State & 0xFu) << 16) | ((chip.InputPins[1].State & 0xFFu) << 8) | (chip.InputPins[2].State & 0xFFu),
+				_ => 0u
+			};
+			address = (int)(raw & mask);
+			return true;
+		}
+
+		// Notify flat simulator that a builtin chip's InternalState was modified externally (ROM/RAM edit, Key bind, Pulse width)
 		public static void NotifyChipInternalStateChanged(SimChip chip)
 		{
 			SimCompiledNetlist netlist = compiledNetlist;
@@ -248,9 +289,9 @@ namespace DLS.Simulation
 			audioState.NotifyAllNotesRegistered(deltaTime);
 		}
 
-		public static void UpdateKeyboardInputFromMainThread()
+		public static void UpdateKeyboardInputFromMainThread(bool captureAsciiQueue = true)
 		{
-			SimKeyboardHelper.RefreshInputState();
+			SimKeyboardHelper.RefreshInputState(captureAsciiQueue);
 		}
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -480,12 +521,193 @@ namespace DLS.Simulation
 					chip.OutputPins[0].State = (ushort)chip.InternalState[address];
 					break;
 				}
+				case ChipType.Ram_256x8:
+				case ChipType.Ram_4Kx8:
+				case ChipType.Ram_128Kx8:
+				case ChipType.Ram_1Mx8:
+				{
+					uint[] state = chip.InternalState;
+					int wordCount = state.Length - 1;
+					uint addrMask = (uint)((wordCount << 2) - 1);
+					SimPin[] ins = chip.InputPins;
+					uint address;
+					int dIdx;
+					if (ins.Length == 5)
+					{
+						address = ins[0].State & 0xFFu;
+						dIdx = 1;
+					}
+					else if (ins.Length == 6)
+					{
+						address = ((ins[0].State & 0xFu) << 8) | (ins[1].State & 0xFFu);
+						dIdx = 2;
+					}
+					else
+					{
+						address = (((ins[0].State & 0xFu) << 16) | ((ins[1].State & 0xFFu) << 8) | (ins[2].State & 0xFFu)) & addrMask;
+						dIdx = 3;
+					}
+
+					bool clockHigh = PinState.FirstBitHigh(ins[dIdx + 3].State);
+					bool isRisingEdge = clockHigh && state[wordCount] == 0;
+					state[wordCount] = clockHigh ? 1u : 0u;
+
+					if (isRisingEdge)
+					{
+						if (PinState.FirstBitHigh(ins[dIdx + 2].State))
+						{
+							Array.Clear(state, 0, wordCount);
+						}
+						else if (PinState.FirstBitHigh(ins[dIdx + 1].State))
+						{
+							int wIdx = (int)(address >> 2);
+							int sh = (int)((address & 3u) << 3);
+							uint val = ins[dIdx].State & 0xFFu;
+							state[wIdx] = (state[wIdx] & ~(0xFFu << sh)) | (val << sh);
+						}
+					}
+
+					chip.OutputPins[0].State = (state[address >> 2] >> (int)((address & 3u) << 3)) & 0xFFu;
+					break;
+				}
 				case ChipType.Rom_256x16:
 				{
 					uint address = chip.InputPins[0].State & 0xFFu;
 					uint data = chip.InternalState[address];
 					chip.OutputPins[0].State = (data >> 8) & 0xFFu;
 					chip.OutputPins[1].State = data & 0xFFu;
+					break;
+				}
+				case ChipType.Rom_4Kx8:
+				case ChipType.Rom_64Kx8:
+				{
+					uint mask = (uint)(ChipTypeHelper.GetByteRomSize(chip.ChipType) - 1);
+					uint address = (((chip.InputPins[0].State & 0xFFu) << 8) | (chip.InputPins[1].State & 0xFFu)) & mask;
+					chip.OutputPins[0].State = (chip.InternalState[address >> 2] >> (int)((address & 3u) << 3)) & 0xFFu;
+					break;
+				}
+				case ChipType.DisplayRGB_64x64:
+				{
+					const int pixelCount = 4096;
+					uint[] st = chip.InternalState;
+					SimPin[] ins = chip.InputPins;
+					uint x = ins[0].State & 0x3Fu;
+					uint y = ins[1].State & 0x3Fu;
+					uint addr = (y << 6) | x;
+
+					bool clockHigh = PinState.FirstBitHigh(ins[8].State);
+					bool isRisingEdge = clockHigh && st[pixelCount * 2] == 0u;
+					st[pixelCount * 2] = clockHigh ? 1u : 0u;
+
+					if (isRisingEdge)
+					{
+						if (PinState.FirstBitHigh(ins[5].State))
+						{
+							Array.Clear(st, pixelCount, pixelCount);
+						}
+						else if (PinState.FirstBitHigh(ins[6].State))
+						{
+							uint r = ins[2].State & 0xFu;
+							uint g = ins[3].State & 0xFu;
+							uint b = ins[4].State & 0xFu;
+							st[addr + pixelCount] = r | (g << 4) | (b << 8);
+						}
+
+						if (PinState.FirstBitHigh(ins[7].State))
+						{
+							Array.Copy(st, pixelCount, st, 0, pixelCount);
+						}
+					}
+
+					uint colData = st[addr];
+					chip.OutputPins[0].State = colData & 0xFu;
+					chip.OutputPins[1].State = (colData >> 4) & 0xFu;
+					chip.OutputPins[2].State = (colData >> 8) & 0xFu;
+					break;
+				}
+				case ChipType.DisplayDot_128x64:
+				{
+					const int wordCount = 256; // 128 * 64 / 32
+					uint[] st = chip.InternalState;
+					SimPin[] ins = chip.InputPins;
+					uint x = ins[0].State & 0x7Fu;
+					uint y = ins[1].State & 0x3Fu;
+					int wordIdx = (int)((y << 2) | (x >> 5));
+					uint bitMask = 1u << (int)(x & 31u);
+
+					bool clockHigh = PinState.FirstBitHigh(ins[6].State);
+					bool isRisingEdge = clockHigh && st[wordCount * 2] == 0u;
+					st[wordCount * 2] = clockHigh ? 1u : 0u;
+
+					if (isRisingEdge)
+					{
+						if (PinState.FirstBitHigh(ins[3].State))
+						{
+							Array.Clear(st, wordCount, wordCount);
+						}
+						else if (PinState.FirstBitHigh(ins[4].State))
+						{
+							if (PinState.FirstBitHigh(ins[2].State)) st[wordCount + wordIdx] |= bitMask;
+							else st[wordCount + wordIdx] &= ~bitMask;
+						}
+
+						if (PinState.FirstBitHigh(ins[5].State))
+						{
+							Array.Copy(st, wordCount, st, 0, wordCount);
+						}
+					}
+
+					chip.OutputPins[0].State = (st[wordIdx] & bitMask) != 0u ? PinState.LogicHigh : PinState.LogicLow;
+					break;
+				}
+				case ChipType.Keyboard:
+				{
+					SimPin[] ins = chip.InputPins;
+					SimKeyboardHelper.StepKeyboardChip(
+						chip.InternalState,
+						PinState.FirstBitHigh(ins[0].State),
+						PinState.FirstBitHigh(ins[1].State),
+						PinState.FirstBitHigh(ins[2].State),
+						out uint outKey,
+						out uint outReady);
+					chip.OutputPins[0].State = outKey;
+					chip.OutputPins[1].State = outReady;
+					break;
+				}
+				case ChipType.Rng_8Bit:
+				{
+					uint[] st = chip.InternalState;
+					if (chip.InputPins[0].numInputConnections == 0)
+					{
+						chip.OutputPins[0].State = SimChip.NextChipRngByte(st);
+					}
+					else
+					{
+						bool clockHigh = PinState.FirstBitHigh(chip.InputPins[0].State);
+						bool isRisingEdge = clockHigh && st[1] == 0u;
+						st[1] = clockHigh ? 1u : 0u;
+						if (isRisingEdge) SimChip.NextChipRngByte(st);
+						chip.OutputPins[0].State = st[0] & 0xFFu;
+					}
+					break;
+				}
+				case ChipType.Halt:
+				{
+					uint[] st = chip.InternalState;
+					bool haltHigh = PinState.FirstBitHigh(chip.InputPins[0].State);
+					bool isRisingEdge = haltHigh && st[0] == 0u;
+					st[0] = haltHigh ? 1u : 0u;
+					if (isRisingEdge) TriggerHaltBreakpoint();
+					break;
+				}
+				case ChipType.Const_Low:
+				{
+					chip.OutputPins[0].State = PinState.LogicLow;
+					break;
+				}
+				case ChipType.Const_High:
+				{
+					chip.OutputPins[0].State = PinState.LogicHigh;
 					break;
 				}
 				case ChipType.Buzzer:
@@ -721,6 +943,8 @@ namespace DLS.Simulation
 			cachedInputSimPins = Array.Empty<SimPin>();
 			needsOrderPass = true;
 			netlistFlushed = false;
+			System.Threading.Volatile.Write(ref haltRequested, 0);
+			SimKeyboardHelper.ClearAsciiQueue();
 			modificationQueue?.Clear();
 			stopwatch.Restart();
 			elapsedSecondsOld = 0;

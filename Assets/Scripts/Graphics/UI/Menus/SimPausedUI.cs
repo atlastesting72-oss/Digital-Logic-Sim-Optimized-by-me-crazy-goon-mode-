@@ -17,7 +17,12 @@ namespace DLS.Graphics
 			UI.DrawPanel(UI.TopLeft, new Vector2(UI.Width, InfoBarHeight), ActiveUITheme.InfoBarCol, Anchor.TopLeft);
 			Bounds2D panelBounds = UI.PrevBounds;
 
-			UI.DrawText("Simulation Paused <color=#886600ff>(press space to advance one step)", MenuHelper.Theme.FontBold, MenuHelper.Theme.FontSizeRegular, panelBounds.Centre, Anchor.TextCentre, Color.yellow);
+			bool halted = Project.ActiveProject != null && Project.ActiveProject.haltedByBreakpoint;
+			string bannerText = halted
+				? "Simulation Halted (HALT) <color=#995522ff>(space: step, ctrl+space: resume)"
+				: "Simulation Paused <color=#886600ff>(press space to advance one step)";
+			Color bannerCol = halted ? new Color(1f, 0.62f, 0.22f) : Color.yellow;
+			UI.DrawText(bannerText, MenuHelper.Theme.FontBold, MenuHelper.Theme.FontSizeRegular, panelBounds.Centre, Anchor.TextCentre, bannerCol);
 
 			if (stepCountPrev != Project.ActiveProject.simPausedSingleStepCounter || string.IsNullOrEmpty(stepString))
 			{

@@ -473,9 +473,17 @@ namespace DLS.Graphics
 			{
 				bounds = DrawDisplay_RGB(posWorld, scaleWorld, sim);
 			}
+			else if (display.DisplayType == ChipType.DisplayRGB_64x64)
+			{
+				bounds = DrawDisplay_RGB_64x64(posWorld, scaleWorld, sim);
+			}
 			else if (display.DisplayType == ChipType.DisplayDot)
 			{
 				bounds = DrawDisplay_Dot(posWorld, scaleWorld, sim);
+			}
+			else if (display.DisplayType == ChipType.DisplayDot_128x64)
+			{
+				bounds = DrawDisplay_Dot_128x64(posWorld, scaleWorld, sim);
 			}
 			else if (display.DisplayType == ChipType.DisplayLED)
 			{
@@ -531,6 +539,151 @@ namespace DLS.Graphics
 			}
 
 			return Bounds2D.CreateFromCentreAndSize(centre, Vector2.one * scale);
+		}
+
+		static readonly float[] Lut4Bit =
+		{
+			0f / 15f, 1f / 15f, 2f / 15f, 3f / 15f,
+			4f / 15f, 5f / 15f, 6f / 15f, 7f / 15f,
+			8f / 15f, 9f / 15f, 10f / 15f, 11f / 15f,
+			12f / 15f, 13f / 15f, 14f / 15f, 15f / 15f
+		};
+
+		// Fast horizontal RLE-merged 64x64 12-bit RGB display (skips black pixels; origin (0,0) = bottom-left)
+		public static Bounds2D DrawDisplay_RGB_64x64(Vector2 centre, float scale, SimChip simSource)
+		{
+			const int widthPx = 64;
+			const int heightPx = 64;
+			const float borderFrac = 0.97f;
+
+			Draw.Quad(centre, Vector2.one * scale, Color.black);
+			float size = scale * borderFrac;
+			uint[] state = simSource?.InternalState;
+
+			if (state == null || state.Length < 4096)
+			{
+				// Preview / customization placeholder
+				Draw.Quad(centre, Vector2.one * size, ColHelper.MakeCol(0.08f));
+				Draw.QuadOutline(centre, Vector2.one * size, size * 0.01f, ColHelper.MakeCol(0.18f));
+				return Bounds2D.CreateFromCentreAndSize(centre, Vector2.one * scale);
+			}
+
+			float pixelSize = size / widthPx;
+			float leftEdge = centre.x - size * 0.5f;
+			float startY = centre.y - size * 0.5f + pixelSize * 0.5f;
+			float[] lut = Lut4Bit;
+
+			for (int y = 0; y < heightPx; y++)
+			{
+				int rowBase = y << 6;
+				float py = startY + pixelSize * y;
+				int x = 0;
+				while (x < widthPx)
+				{
+					uint c = state[rowBase | x] & 0xFFFu;
+					if (c == 0u)
+					{
+						x++;
+						continue;
+					}
+
+					int runStart = x;
+					x++;
+					while (x < widthPx && (state[rowBase | x] & 0xFFFu) == c) x++;
+
+					float runW = (x - runStart) * pixelSize;
+					float cx = leftEdge + (runStart * pixelSize) + runW * 0.5f;
+					Color col = new(lut[c & 0xFu], lut[(c >> 4) & 0xFu], lut[(c >> 8) & 0xFu]);
+					Draw.Quad(new Vector2(cx, py), new Vector2(runW, pixelSize), col);
+				}
+			}
+
+			return Bounds2D.CreateFromCentreAndSize(centre, Vector2.one * scale);
+		}
+
+		// Fast word-skipping + horizontal RLE-merged 128x64 1-bit monochrome display (2:1 aspect; origin (0,0) = bottom-left)
+		public static Bounds2D DrawDisplay_Dot_128x64(Vector2 centre, float scale, SimChip simSource)
+		{
+			const int widthPx = 128;
+			const int heightPx = 64;
+			const float borderFrac = 0.97f;
+
+			Vector2 outerSize = new(scale, scale * 0.5f);
+			Draw.Quad(centre, outerSize, Color.black);
+			float drawW = outerSize.x * borderFrac;
+			float drawH = outerSize.y * borderFrac;
+			uint[] state = simSource?.InternalState;
+
+			if (state == null || state.Length < 256)
+			{
+				// Preview / customization placeholder
+				Draw.Quad(centre, new Vector2(drawW, drawH), ColHelper.MakeCol(0.08f));
+				Draw.QuadOutline(centre, new Vector2(drawW, drawH), drawH * 0.015f, ColHelper.MakeCol(0.18f));
+				return Bounds2D.CreateFromCentreAndSize(centre, outerSize);
+			}
+
+			float pixelW = drawW / widthPx;
+			float pixelH = drawH / heightPx;
+			float leftEdge = centre.x - drawW * 0.5f;
+			float startY = centre.y - drawH * 0.5f + pixelH * 0.5f;
+
+			for (int y = 0; y < heightPx; y++)
+			{
+				int rowWord = y << 2;
+				uint w0 = state[rowWord];
+				uint w1 = state[rowWord + 1];
+				uint w2 = state[rowWord + 2];
+				uint w3 = state[rowWord + 3];
+				if ((w0 | w1 | w2 | w3) == 0u) continue;
+
+				float py = startY + pixelH * y;
+				int runStart = -1;
+
+				for (int wi = 0; wi < 4; wi++)
+				{
+					uint word = wi == 0 ? w0 : (wi == 1 ? w1 : (wi == 2 ? w2 : w3));
+					int baseX = wi << 5;
+					if (word == 0u)
+					{
+						if (runStart >= 0)
+						{
+							float runW = (baseX - runStart) * pixelW;
+							Draw.Quad(new Vector2(leftEdge + runStart * pixelW + runW * 0.5f, py), new Vector2(runW, pixelH), Color.white);
+							runStart = -1;
+						}
+						continue;
+					}
+					if (word == 0xFFFFFFFFu)
+					{
+						if (runStart < 0) runStart = baseX;
+						continue;
+					}
+
+					for (int b = 0; b < 32; b++)
+					{
+						bool on = ((word >> b) & 1u) != 0u;
+						if (on)
+						{
+							if (runStart < 0) runStart = baseX + b;
+						}
+						else if (runStart >= 0)
+						{
+							int endX = baseX + b;
+							float runW = (endX - runStart) * pixelW;
+							Draw.Quad(new Vector2(leftEdge + runStart * pixelW + runW * 0.5f, py), new Vector2(runW, pixelH), Color.white);
+							runStart = -1;
+						}
+					}
+				}
+
+				if (runStart >= 0)
+				{
+					float runW = (widthPx - runStart) * pixelW;
+					Draw.Quad(new Vector2(leftEdge + runStart * pixelW + runW * 0.5f, py), new Vector2(runW, pixelH), Color.white);
+				}
+			}
+
+			return Bounds2D.CreateFromCentreAndSize(centre, outerSize);
 		}
 
 		public static Bounds2D DrawDisplay_Dot(Vector2 centre, float scale, SimChip simSource)

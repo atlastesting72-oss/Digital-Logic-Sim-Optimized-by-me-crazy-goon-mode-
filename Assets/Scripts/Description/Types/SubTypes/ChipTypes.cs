@@ -47,7 +47,24 @@ namespace DLS.Description
 		BusTerminus_8Bit,
 		
 		// ---- Audio ----
-		Buzzer
+		Buzzer,
+
+		// ---- Built-in Byte RAM (appended to preserve serialized enum IDs) ----
+		Ram_256x8,
+		Ram_4Kx8,
+		Ram_128Kx8,
+		Ram_1Mx8,
+
+		// ---- Extended Built-in ROM, Displays, I/O & Utility (appended to preserve serialized enum IDs) ----
+		Rom_4Kx8,
+		Rom_64Kx8,
+		DisplayRGB_64x64,
+		DisplayDot_128x64,
+		Keyboard,
+		Rng_8Bit,
+		Halt,
+		Const_Low,
+		Const_High
 
 	}
 }

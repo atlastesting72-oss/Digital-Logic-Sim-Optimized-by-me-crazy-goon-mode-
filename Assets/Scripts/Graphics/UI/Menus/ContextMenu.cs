@@ -70,6 +70,13 @@ namespace DLS.Graphics
 			deleteEntry
 		};
 
+		static readonly MenuEntry[] entries_builtinRamSubchip =
+		{
+			new(Format("EDIT"), OpenRamEditMenu, () => true),
+			labelChipEntry,
+			deleteEntry
+		};
+
 		static readonly MenuEntry[] entries_builtinPulseChip =
 		{
 			new(Format("EDIT"), OpenPulseEditMenu, CanEditCurrentChip),
@@ -180,7 +187,8 @@ namespace DLS.Graphics
 						{
 							headerName = ChipTypeHelper.IsBusType(subChip.ChipType) ? "BUS" : subChip.Description.Name;
 							if (subChip.ChipType is ChipType.Key) activeContextMenuEntries = entries_builtinKeySubchip;
-							else if (ChipTypeHelper.IsRomType(subChip.ChipType)) activeContextMenuEntries = entries_builtinRomSubchip;
+							else if (subChip.ChipType == ChipType.Rom_256x16) activeContextMenuEntries = entries_builtinRomSubchip;
+							else if (ChipTypeHelper.IsRamType(subChip.ChipType) || ChipTypeHelper.IsByteRomType(subChip.ChipType) || subChip.ChipType == ChipType.dev_Ram_8Bit) activeContextMenuEntries = entries_builtinRamSubchip;
 							else if (subChip.ChipType is ChipType.Pulse) activeContextMenuEntries = entries_builtinPulseChip;
 							else if (ChipTypeHelper.IsBusType(subChip.ChipType)) activeContextMenuEntries = entries_builtinBus;
 							else if (subChip.ChipType == ChipType.DisplayLED) activeContextMenuEntries = entries_builtinLED;
@@ -400,6 +408,8 @@ namespace DLS.Graphics
 		}
 
 		static void OpenRomEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.RomEdit);
+
+		static void OpenRamEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.RamEdit);
 
 		static void OpenPulseEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.PulseEdit);
 

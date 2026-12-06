@@ -26,9 +26,20 @@ namespace DLS.Description
 			arr[(int)ChipType.Clock] = "CLOCK";
 			arr[(int)ChipType.Pulse] = "PULSE";
 			arr[(int)ChipType.TriStateBuffer] = "3-STATE BUFFER";
+			arr[(int)ChipType.Rng_8Bit] = "RNG";
+			arr[(int)ChipType.Keyboard] = "KEYBOARD";
+			arr[(int)ChipType.Halt] = "HALT";
+			arr[(int)ChipType.Const_Low] = "GND";
+			arr[(int)ChipType.Const_High] = "VCC";
 			// ---- Memory ----
 			arr[(int)ChipType.dev_Ram_8Bit] = "dev.RAM-8";
 			arr[(int)ChipType.Rom_256x16] = $"ROM 256{mulSymbol}16";
+			arr[(int)ChipType.Rom_4Kx8] = $"ROM 4K{mulSymbol}8";
+			arr[(int)ChipType.Rom_64Kx8] = $"ROM 64K{mulSymbol}8";
+			arr[(int)ChipType.Ram_256x8] = $"RAM 256{mulSymbol}8";
+			arr[(int)ChipType.Ram_4Kx8] = $"RAM 4K{mulSymbol}8";
+			arr[(int)ChipType.Ram_128Kx8] = $"RAM 128K{mulSymbol}8";
+			arr[(int)ChipType.Ram_1Mx8] = $"RAM 1M{mulSymbol}8";
 			// ---- Split / Merge ----
 			arr[(int)ChipType.Split_4To1Bit] = "4-1BIT";
 			arr[(int)ChipType.Split_8To1Bit] = "8-1BIT";
@@ -38,7 +49,9 @@ namespace DLS.Description
 			arr[(int)ChipType.Merge_1To4Bit] = "1-4BIT";
 			// ---- Displays -----
 			arr[(int)ChipType.DisplayRGB] = "RGB DISPLAY";
+			arr[(int)ChipType.DisplayRGB_64x64] = $"RGB 64{mulSymbol}64";
 			arr[(int)ChipType.DisplayDot] = "DOT DISPLAY";
+			arr[(int)ChipType.DisplayDot_128x64] = $"DOT 128{mulSymbol}64";
 			arr[(int)ChipType.SevenSegmentDisplay] = "7-SEGMENT";
 			arr[(int)ChipType.DisplayLED] = "LED";
 			arr[(int)ChipType.Buzzer] = "BUZZER";
@@ -83,7 +96,45 @@ namespace DLS.Description
 		public static bool IsBusTerminusType(ChipType type) => type is ChipType.BusTerminus_1Bit or ChipType.BusTerminus_4Bit or ChipType.BusTerminus_8Bit;
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		public static bool IsRomType(ChipType type) => type == ChipType.Rom_256x16;
+		public static bool IsRomType(ChipType type) => type is ChipType.Rom_256x16 or ChipType.Rom_4Kx8 or ChipType.Rom_64Kx8;
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static bool IsByteRomType(ChipType type) => type is ChipType.Rom_4Kx8 or ChipType.Rom_64Kx8;
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static int GetByteRomSize(ChipType type)
+		{
+			return type switch
+			{
+				ChipType.Rom_4Kx8 => 4096,
+				ChipType.Rom_64Kx8 => 65536,
+				_ => 0
+			};
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static bool IsRamType(ChipType type) => type is ChipType.Ram_256x8 or ChipType.Ram_4Kx8 or ChipType.Ram_128Kx8 or ChipType.Ram_1Mx8;
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static int GetRamByteCount(ChipType type)
+		{
+			return type switch
+			{
+				ChipType.Ram_256x8 => 256,
+				ChipType.Ram_4Kx8 => 4096,
+				ChipType.Ram_128Kx8 => 131072,
+				ChipType.Ram_1Mx8 => 1048576,
+				ChipType.dev_Ram_8Bit => 256,
+				_ => 0
+			};
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static int GetByteMemorySize(ChipType type)
+		{
+			int ram = GetRamByteCount(type);
+			return ram > 0 ? ram : GetByteRomSize(type);
+		}
 
 		public static ChipType GetCorrespondingBusTerminusType(ChipType type)
 		{

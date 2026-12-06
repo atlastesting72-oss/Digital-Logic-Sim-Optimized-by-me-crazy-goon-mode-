@@ -87,9 +87,16 @@ namespace DLS.Simulation
 			Merge_4To8,
 			Merge_1To8,
 			DisplayRGB,
+			DisplayRGB64,     // 64x64 12-bit double-buffered RGB display (X, Y, R, G, B, RST, WR, REF, CLK -> R, G, B)
 			DisplayDot,
+			DisplayDot128,    // 128x64 1-bit bit-packed double-buffered monochrome display (X, Y, PX, RST, WR, REF, CLK -> PX)
 			Ram8Bit,
-			Rom256x16
+			RamPacked,        // Packed 4-bytes/uint synchronous byte RAM (256B, 4KB, 128KB, 1MB)
+			Rom256x16,
+			RomPacked,        // Packed 4-bytes/uint persistent byte ROM (4KB, 64KB)
+			Keyboard,         // ASCII 64-byte FIFO input (NEXT, CLEAR, CLOCK -> KEY[8], READY[1])
+			Rng8Bit,          // 8-bit hardware entropy PCG-32 (CLOCK -> OUT[8]; free-runs when CLOCK unwired)
+			Halt              // 1-bit rising-edge simulation pause breakpoint (HALT -> none)
 		}
 
 		// 32-byte compact node layout (2 nodes per 64-byte cache line)
@@ -382,6 +389,8 @@ namespace DLS.Simulation
 		readonly LutTemplate[] lutTemplates;
 		readonly int[] clockNodes;
 		readonly int[] keyNodes;
+		readonly int[] keyboardNodes;
+		readonly int[] freeRngNodes;
 		readonly BuzzerBinding[] buzzers;
 		readonly int[] cyclePartner;
 
@@ -402,6 +411,7 @@ namespace DLS.Simulation
 		// Spontaneous change trackers
 		uint lastClockOutput = 0xFFFFFFFFu;
 		ulong lastKeyMask = ulong.MaxValue;
+		int lastAsciiSeq = int.MinValue;
 		uint raceSwapSeed;
 		bool initializedFirstTick;
 
@@ -436,6 +446,8 @@ namespace DLS.Simulation
 			LutTemplate[] lutTemplates,
 			int[] clockNodes,
 			int[] keyNodes,
+			int[] keyboardNodes,
+			int[] freeRngNodes,
 			BuzzerBinding[] buzzers,
 			int[] cyclePartner,
 			Dictionary<int, int> rootInputPinIdToSignal,
@@ -466,6 +478,8 @@ namespace DLS.Simulation
 			this.lutTemplates = lutTemplates;
 			this.clockNodes = clockNodes;
 			this.keyNodes = keyNodes;
+			this.keyboardNodes = keyboardNodes;
+			this.freeRngNodes = freeRngNodes;
 			this.buzzers = buzzers;
 			this.cyclePartner = cyclePartner;
 			this.rootInputPinIdToSignal = rootInputPinIdToSignal;
@@ -673,7 +687,50 @@ namespace DLS.Simulation
 			if (gIdx >= 0) ScheduleGatedGroup(gIdx, -1, -1);
 		}
 
-		// Thread-safe: called from main thread when ROM contents, Key binding, or Pulse duration is edited live
+		// Thread-safe read of the live address currently applied to a built-in RAM chip
+		public bool TryGetLiveRamAddress(SimChip chip, out int address)
+		{
+			address = 0;
+			if (chip == null) return false;
+			int byteCount = ChipTypeHelper.GetByteMemorySize(chip.ChipType);
+			if (byteCount <= 0) return false;
+
+			SimPin[] ins = chip.InputPins;
+			uint raw;
+			if (ins.Length == 2)
+			{
+				uint s0 = pinToSignal.TryGetValue(ins[0], out int i0) ? signals[i0] : 0u;
+				uint s1 = pinToSignal.TryGetValue(ins[1], out int i1) ? signals[i1] : 0u;
+				raw = ((s0 & 0xFFu) << 8) | (s1 & 0xFFu);
+			}
+			else if (ins.Length == 5)
+			{
+				uint s0 = pinToSignal.TryGetValue(ins[0], out int i0) ? signals[i0] : 0u;
+				raw = s0 & 0xFFu;
+			}
+			else if (ins.Length == 6)
+			{
+				uint s0 = pinToSignal.TryGetValue(ins[0], out int i0) ? signals[i0] : 0u;
+				uint s1 = pinToSignal.TryGetValue(ins[1], out int i1) ? signals[i1] : 0u;
+				raw = ((s0 & 0xFu) << 8) | (s1 & 0xFFu);
+			}
+			else if (ins.Length == 7)
+			{
+				uint s0 = pinToSignal.TryGetValue(ins[0], out int i0) ? signals[i0] : 0u;
+				uint s1 = pinToSignal.TryGetValue(ins[1], out int i1) ? signals[i1] : 0u;
+				uint s2 = pinToSignal.TryGetValue(ins[2], out int i2) ? signals[i2] : 0u;
+				raw = ((s0 & 0xFu) << 16) | ((s1 & 0xFFu) << 8) | (s2 & 0xFFu);
+			}
+			else
+			{
+				return false;
+			}
+
+			address = (int)(raw & (uint)(byteCount - 1));
+			return true;
+		}
+
+		// Thread-safe: called from main thread when ROM/RAM contents, Key binding, or Pulse duration is edited live
 		public void MarkChipInternalStateDirty(SimChip chip)
 		{
 			if (chip != null && chipToStateNodeIndex.TryGetValue(chip, out int nodeIdx))
@@ -747,6 +804,22 @@ namespace DLS.Simulation
 				for (int i = 0; i < keys.Length; i++) ScheduleNow(keys[i]);
 			}
 
+			// Wake ASCII KEYBOARD FIFO chips only when new keystrokes arrive
+			int[] kbds = keyboardNodes;
+			if (kbds.Length > 0)
+			{
+				int curSeq = SimKeyboardHelper.AsciiSequence;
+				if (curSeq != lastAsciiSeq)
+				{
+					lastAsciiSeq = curSeq;
+					for (int i = 0; i < kbds.Length; i++) ScheduleNow(kbds[i]);
+				}
+			}
+
+			// Wake free-running (unclocked) RNG chips every tick
+			int[] rngs = freeRngNodes;
+			for (int i = 0; i < rngs.Length; i++) ScheduleNow(rngs[i]);
+
 			if (dirtyL3 != 0)
 			{
 				DrainDirtyBitset(stepsPerClockTransition, simFrame, keyMask);
@@ -772,11 +845,21 @@ namespace DLS.Simulation
 				lastKeyMask = keyMask;
 				for (int i = 0; i < keyNodes.Length; i++) ScheduleNow(keyNodes[i]);
 			}
+			if (keyboardNodes.Length > 0)
+			{
+				int curSeq = SimKeyboardHelper.AsciiSequence;
+				if (curSeq != lastAsciiSeq)
+				{
+					lastAsciiSeq = curSeq;
+					for (int i = 0; i < keyboardNodes.Length; i++) ScheduleNow(keyboardNodes[i]);
+				}
+			}
 
 			int remaining = count;
 			int executed = 0;
 			int activeTicksSinceCheck = 0;
 			bool hasClocks = clockNodes.Length > 0;
+			bool hasFreeRng = freeRngNodes.Length > 0;
 			bool hasBuzzers = buzzers.Length > 0 && audioState != null;
 			uint expectedClock = hasClocks
 				? ((stepsPerClockTransition > 0 && (((simFrame + 1L) / stepsPerClockTransition) & 1L) == 0L) ? 1u : 0u)
@@ -784,7 +867,7 @@ namespace DLS.Simulation
 
 			while (remaining > 0)
 			{
-				if (initializedFirstTick && dirtyL3 == 0 && nextDirtyCount == 0 && remaining > 1)
+				if (initializedFirstTick && !hasFreeRng && dirtyL3 == 0 && nextDirtyCount == 0 && remaining > 1)
 				{
 					if (!hasClocks || stepsPerClockTransition <= 0)
 					{
@@ -826,6 +909,12 @@ namespace DLS.Simulation
 				StepOneTick(simFrame, stepsPerClockTransition, keyMask, audioState, false);
 				remaining--;
 				executed++;
+
+				// Stop immediately on the exact tick a HALT breakpoint chip fires
+				if (Simulator.IsHaltRequested)
+				{
+					break;
+				}
 
 				if (deadlineTimestamp != 0 && remaining > 0 && (++activeTicksSinceCheck & 15) == 0)
 				{
@@ -1321,6 +1410,52 @@ namespace DLS.Simulation
 					newVal = (ushort)state[addr];
 					break;
 				}
+				case OpCode.RamPacked:
+				{
+					int s = node.In0;
+					int[] aux = auxInputs;
+					uint[] state = internalStates[node.Aux];
+					int wordCount = state.Length - 1;
+					uint addr;
+					int dIdx;
+					if (node.InCount == 5)
+					{
+						addr = sigs[aux[s + 0]] & 0xFFu;
+						dIdx = s + 1;
+					}
+					else if (node.InCount == 6)
+					{
+						addr = ((sigs[aux[s + 0]] & 0xFu) << 8) | (sigs[aux[s + 1]] & 0xFFu);
+						dIdx = s + 2;
+					}
+					else
+					{
+						addr = (((sigs[aux[s + 0]] & 0xFu) << 16) | ((sigs[aux[s + 1]] & 0xFFu) << 8) | (sigs[aux[s + 2]] & 0xFFu)) & (uint)node.In1;
+						dIdx = s + 3;
+					}
+
+					bool clockHigh = (sigs[aux[dIdx + 3]] & 1u) == 1u;
+					bool isRisingEdge = clockHigh && state[wordCount] == 0;
+					state[wordCount] = clockHigh ? 1u : 0u;
+
+					if (isRisingEdge)
+					{
+						if ((sigs[aux[dIdx + 2]] & 1u) == 1u)
+						{
+							Array.Clear(state, 0, wordCount);
+						}
+						else if ((sigs[aux[dIdx + 1]] & 1u) == 1u)
+						{
+							int wIdx = (int)(addr >> 2);
+							int sh = (int)((addr & 3u) << 3);
+							uint val = sigs[aux[dIdx]] & 0xFFu;
+							state[wIdx] = (state[wIdx] & ~(0xFFu << sh)) | (val << sh);
+						}
+					}
+
+					newVal = (state[addr >> 2] >> (int)((addr & 3u) << 3)) & 0xFFu;
+					break;
+				}
 				case OpCode.Rom256x16:
 				{
 					uint[] state = internalStates[node.Aux];
@@ -1329,6 +1464,137 @@ namespace DLS.Simulation
 					int ob = node.OutBase;
 					WriteMultiOutputSignal(ob + 0, (data >> 8) & 0xFFu, currentFrontier, alreadyRanNode);
 					WriteMultiOutputSignal(ob + 1, data & 0xFFu, currentFrontier, alreadyRanNode);
+					return;
+				}
+				case OpCode.RomPacked:
+				{
+					int s = node.In0;
+					int[] aux = auxInputs;
+					uint[] state = internalStates[node.Aux];
+					uint addr = (((sigs[aux[s + 0]] & 0xFFu) << 8) | (sigs[aux[s + 1]] & 0xFFu)) & (uint)node.In1;
+					newVal = (state[addr >> 2] >> (int)((addr & 3u) << 3)) & 0xFFu;
+					break;
+				}
+				case OpCode.DisplayRGB64:
+				{
+					const int pixelCount = 4096;
+					int s = node.In0;
+					int[] aux = auxInputs;
+					uint[] state = internalStates[node.Aux];
+
+					uint x = sigs[aux[s + 0]] & 0x3Fu;
+					uint y = sigs[aux[s + 1]] & 0x3Fu;
+					uint addr = (y << 6) | x;
+
+					bool clockHigh = (sigs[aux[s + 8]] & 1u) == 1u;
+					bool isRisingEdge = clockHigh && state[pixelCount * 2] == 0u;
+					state[pixelCount * 2] = clockHigh ? 1u : 0u;
+
+					if (isRisingEdge)
+					{
+						if ((sigs[aux[s + 5]] & 1u) == 1u)
+						{
+							Array.Clear(state, pixelCount, pixelCount);
+						}
+						else if ((sigs[aux[s + 6]] & 1u) == 1u)
+						{
+							uint r = sigs[aux[s + 2]] & 0xFu;
+							uint g = sigs[aux[s + 3]] & 0xFu;
+							uint b = sigs[aux[s + 4]] & 0xFu;
+							state[addr + pixelCount] = r | (g << 4) | (b << 8);
+						}
+
+						if ((sigs[aux[s + 7]] & 1u) == 1u)
+						{
+							Array.Copy(state, pixelCount, state, 0, pixelCount);
+						}
+					}
+
+					uint colData = state[addr];
+					int ob = node.OutBase;
+					WriteMultiOutputSignal(ob + 0, colData & 0xFu, currentFrontier, alreadyRanNode);
+					WriteMultiOutputSignal(ob + 1, (colData >> 4) & 0xFu, currentFrontier, alreadyRanNode);
+					WriteMultiOutputSignal(ob + 2, (colData >> 8) & 0xFu, currentFrontier, alreadyRanNode);
+					return;
+				}
+				case OpCode.DisplayDot128:
+				{
+					const int wordCount = 256; // 128 * 64 / 32
+					int s = node.In0;
+					int[] aux = auxInputs;
+					uint[] state = internalStates[node.Aux];
+
+					uint x = sigs[aux[s + 0]] & 0x7Fu;
+					uint y = sigs[aux[s + 1]] & 0x3Fu;
+					int wordIdx = (int)((y << 2) | (x >> 5));
+					uint bitMask = 1u << (int)(x & 31u);
+
+					bool clockHigh = (sigs[aux[s + 6]] & 1u) == 1u;
+					bool isRisingEdge = clockHigh && state[wordCount * 2] == 0u;
+					state[wordCount * 2] = clockHigh ? 1u : 0u;
+
+					if (isRisingEdge)
+					{
+						if ((sigs[aux[s + 3]] & 1u) == 1u)
+						{
+							Array.Clear(state, wordCount, wordCount);
+						}
+						else if ((sigs[aux[s + 4]] & 1u) == 1u)
+						{
+							if ((sigs[aux[s + 2]] & 1u) == 1u) state[wordCount + wordIdx] |= bitMask;
+							else state[wordCount + wordIdx] &= ~bitMask;
+						}
+
+						if ((sigs[aux[s + 5]] & 1u) == 1u)
+						{
+							Array.Copy(state, wordCount, state, 0, wordCount);
+						}
+					}
+
+					newVal = (state[wordIdx] & bitMask) != 0u ? PinState.LogicHigh : PinState.LogicLow;
+					break;
+				}
+				case OpCode.Keyboard:
+				{
+					int s = node.In0;
+					int[] aux = auxInputs;
+					uint[] state = internalStates[node.Aux];
+					SimKeyboardHelper.StepKeyboardChip(
+						state,
+						(sigs[aux[s + 0]] & 1u) == 1u,
+						(sigs[aux[s + 1]] & 1u) == 1u,
+						(sigs[aux[s + 2]] & 1u) == 1u,
+						out uint outKey,
+						out uint outReady);
+					int ob = node.OutBase;
+					WriteMultiOutputSignal(ob + 0, outKey, currentFrontier, alreadyRanNode);
+					WriteMultiOutputSignal(ob + 1, outReady, currentFrontier, alreadyRanNode);
+					return;
+				}
+				case OpCode.Rng8Bit:
+				{
+					uint[] state = internalStates[node.Aux];
+					if (node.In1 != 0)
+					{
+						newVal = SimChip.NextChipRngByte(state);
+					}
+					else
+					{
+						bool clockHigh = (sigs[node.In0] & 1u) == 1u;
+						bool isRisingEdge = clockHigh && state[1] == 0u;
+						state[1] = clockHigh ? 1u : 0u;
+						if (isRisingEdge) SimChip.NextChipRngByte(state);
+						newVal = state[0] & 0xFFu;
+					}
+					break;
+				}
+				case OpCode.Halt:
+				{
+					uint[] state = internalStates[node.Aux];
+					bool haltHigh = (sigs[node.In0] & 1u) == 1u;
+					bool isRisingEdge = haltHigh && state[0] == 0u;
+					state[0] = haltHigh ? 1u : 0u;
+					if (isRisingEdge) Simulator.TriggerHaltBreakpoint();
 					return;
 				}
 				default:
@@ -2388,6 +2654,8 @@ namespace DLS.Simulation
 				List<int> auxList = new List<int>();
 				List<int> clocks = new List<int>();
 				List<int> keys = new List<int>();
+				List<int> keyboards = new List<int>();
+				List<int> freeRngs = new List<int>();
 				Dictionary<SimChip, int> chipToStateNode = new Dictionary<SimChip, int>();
 				int[] cyclePartner = new int[nodeCount];
 				for (int i = 0; i < nodeCount; i++) cyclePartner[i] = -1;
@@ -2499,10 +2767,45 @@ namespace DLS.Simulation
 							for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
 							break;
 						case OpCode.DisplayRGB:
+						case OpCode.DisplayRGB64:
 						case OpCode.DisplayDot:
+						case OpCode.DisplayDot128:
 						case OpCode.Ram8Bit:
 							fn.In0 = auxList.Count;
 							for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
+							fn.Aux = tn.StateIndex;
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.RamPacked:
+							fn.In0 = auxList.Count;
+							for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
+							fn.In1 = tn.OwnerChip != null ? ChipTypeHelper.GetRamByteCount(tn.OwnerChip.ChipType) - 1 : 255;
+							fn.Aux = tn.StateIndex;
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.RomPacked:
+							fn.In0 = auxList.Count;
+							for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
+							fn.In1 = tn.OwnerChip != null ? ChipTypeHelper.GetByteRomSize(tn.OwnerChip.ChipType) - 1 : 4095;
+							fn.Aux = tn.StateIndex;
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.Keyboard:
+							fn.In0 = auxList.Count;
+							for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
+							fn.Aux = tn.StateIndex;
+							keyboards.Add(n);
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.Rng8Bit:
+							fn.In0 = ins[0];
+							fn.In1 = (tn.OwnerChip != null && tn.OwnerChip.InputPins[0].numInputConnections == 0) ? 1 : 0;
+							fn.Aux = tn.StateIndex;
+							if (fn.In1 != 0) freeRngs.Add(n);
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.Halt:
+							fn.In0 = ins[0];
 							fn.Aux = tn.StateIndex;
 							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
 							break;
@@ -2525,7 +2828,7 @@ namespace DLS.Simulation
 					// 6-NAND loops) are already ordered in forward Kahn flow from a random seed node; swapping
 					// non-mutual back-edges across long loops can inject period-3 standing-wave oscillations.
 					// Never swap sequential state elements against Stage 2 combinational feedback.
-					bool isStateNode = tn.Op is OpCode.DLatch or OpCode.Ram8Bit or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayRGB;
+					bool isStateNode = IsSequentialStateOp(tn.Op);
 					if (!isStateNode)
 					{
 						for (int k = 0; k < ins.Length; k++)
@@ -2533,8 +2836,7 @@ namespace DLS.Simulation
 							int prod = newSigProducer[ins[k]];
 							if (prod > n && (orderedTemp[prod].Flags & FlagIsBusMultiDriver) == 0)
 							{
-								OpCode prodOp = orderedTemp[prod].Op;
-								if (prodOp is OpCode.DLatch or OpCode.Ram8Bit or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayRGB)
+								if (IsSequentialStateOp(orderedTemp[prod].Op))
 									continue;
 								fn.Flags |= FlagHasBackEdgeIn;
 								if (cyclePartner[n] < 0)
@@ -2574,6 +2876,8 @@ namespace DLS.Simulation
 					lutTemplates.Count == 0 ? Array.Empty<LutTemplate>() : lutTemplates.ToArray(),
 					clocks.Count == 0 ? Array.Empty<int>() : clocks.ToArray(),
 					keys.Count == 0 ? Array.Empty<int>() : keys.ToArray(),
+					keyboards.Count == 0 ? Array.Empty<int>() : keyboards.ToArray(),
+					freeRngs.Count == 0 ? Array.Empty<int>() : freeRngs.ToArray(),
 					buzzerBindings,
 					cyclePartner,
 					rootInputSignals,
@@ -2632,6 +2936,11 @@ namespace DLS.Simulation
 				public override bool Equals(object obj) => obj is CseKey k && Equals(k);
 				public override int GetHashCode() => hash;
 			}
+
+			static bool IsSequentialStateOp(OpCode op) => op is OpCode.DLatch or OpCode.Ram8Bit or OpCode.RamPacked
+				or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayDot128
+				or OpCode.DisplayRGB or OpCode.DisplayRGB64
+				or OpCode.Keyboard or OpCode.Rng8Bit or OpCode.Halt;
 
 			static bool IsPureBinary1BitSignal(int sig, int[] sigProducer, List<TempNode> nodes)
 			{
@@ -2832,8 +3141,7 @@ namespace DLS.Simulation
 						{
 							int u = sccNodes[start + k];
 							oldInCycle[u] = true;
-							OpCode op = tempNodes[u].Op;
-							if (op is OpCode.DLatch or OpCode.Ram8Bit or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayRGB)
+							if (IsSequentialStateOp(tempNodes[u].Op))
 							{
 								hasStateNodes = true;
 							}
@@ -3039,8 +3347,7 @@ namespace DLS.Simulation
 				{
 					int u = sccNodes[start + k];
 					localIdx[u] = k;
-					OpCode op = tempNodes[u].Op;
-					if (op is OpCode.DLatch or OpCode.Ram8Bit or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayRGB)
+					if (IsSequentialStateOp(tempNodes[u].Op))
 					{
 						isState[k] = true;
 						stateBuf.Add(k);
@@ -3264,6 +3571,18 @@ namespace DLS.Simulation
 							continue;
 						}
 
+						if (ct == ChipType.Const_Low)
+						{
+							pinSignal[sub.OutputPins[0]] = SignalLow;
+							continue;
+						}
+
+						if (ct == ChipType.Const_High)
+						{
+							pinSignal[sub.OutputPins[0]] = SignalHigh;
+							continue;
+						}
+
 						EmitBuiltinNode(sub);
 					}
 				}
@@ -3385,8 +3704,18 @@ namespace DLS.Simulation
 						stateIdx = AddState(sub.InternalState);
 						stateOwner = sub;
 						break;
+					case ChipType.DisplayRGB_64x64:
+						op = OpCode.DisplayRGB64;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
 					case ChipType.DisplayDot:
 						op = OpCode.DisplayDot;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
+					case ChipType.DisplayDot_128x64:
+						op = OpCode.DisplayDot128;
 						stateIdx = AddState(sub.InternalState);
 						stateOwner = sub;
 						break;
@@ -3395,8 +3724,37 @@ namespace DLS.Simulation
 						stateIdx = AddState(sub.InternalState);
 						stateOwner = sub;
 						break;
+					case ChipType.Ram_256x8:
+					case ChipType.Ram_4Kx8:
+					case ChipType.Ram_128Kx8:
+					case ChipType.Ram_1Mx8:
+						op = OpCode.RamPacked;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
 					case ChipType.Rom_256x16:
 						op = OpCode.Rom256x16;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
+					case ChipType.Rom_4Kx8:
+					case ChipType.Rom_64Kx8:
+						op = OpCode.RomPacked;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
+					case ChipType.Keyboard:
+						op = OpCode.Keyboard;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
+					case ChipType.Rng_8Bit:
+						op = OpCode.Rng8Bit;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
+					case ChipType.Halt:
+						op = OpCode.Halt;
 						stateIdx = AddState(sub.InternalState);
 						stateOwner = sub;
 						break;

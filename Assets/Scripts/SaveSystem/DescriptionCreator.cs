@@ -100,6 +100,16 @@ namespace DLS.SaveSystem
 				}
 			}
 
+			uint[] internalDataCopy;
+			if (ChipTypeHelper.IsByteRomType(subChip.ChipType))
+			{
+				internalDataCopy = TrimTrailingZeroWords(subChip.InternalData);
+			}
+			else
+			{
+				internalDataCopy = (uint[])subChip.InternalData?.Clone();
+			}
+
 			return new SubChipDescription
 			(
 				subChip.Description.Name,
@@ -107,8 +117,20 @@ namespace DLS.SaveSystem
 				subChip.Label,
 				subChip.Position,
 				outColInfo,
-				(uint[])subChip.InternalData?.Clone()
+				internalDataCopy
 			);
+		}
+
+		// Trim trailing zero uint words from large byte ROMs so empty/sparse ROMs save compactly in JSON.
+		public static uint[] TrimTrailingZeroWords(uint[] data)
+		{
+			if (data == null || data.Length == 0) return Array.Empty<uint>();
+			int lastNonZero = data.Length - 1;
+			while (lastNonZero >= 0 && data[lastNonZero] == 0u) lastNonZero--;
+			if (lastNonZero < 0) return Array.Empty<uint>();
+			uint[] trimmed = new uint[lastNonZero + 1];
+			Array.Copy(data, trimmed, trimmed.Length);
+			return trimmed;
 		}
 
 		public static SubChipDescription CreateBuiltinSubChipDescriptionForPlacement(ChipType type, string name, int id, Vector2 position)
@@ -128,7 +150,9 @@ namespace DLS.SaveSystem
 		{
 			return type switch
 			{
-				ChipType.Rom_256x16 => new uint[256], // ROM contents
+				ChipType.Rom_256x16 => new uint[256], // ROM contents (256 x 16-bit)
+				ChipType.Rom_4Kx8 => new uint[1024], // Packed ROM contents (4096 bytes, 4 bytes/uint)
+				ChipType.Rom_64Kx8 => new uint[16384], // Packed ROM contents (65536 bytes, 4 bytes/uint)
 				ChipType.Key => new uint[] { 'K' }, // Key binding
 				ChipType.Pulse => new uint[] { 50, 0, 0 }, // Pulse width, ticks remaining, input state old
 				ChipType.DisplayLED => new uint[] { 0 }, // LED colour

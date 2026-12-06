@@ -90,7 +90,16 @@ namespace DLS.Game
 			Displays = CreateDisplayInstances(description);
 
 			// Load internal data (or create default in case missing)
-			if (subChipDesc.InternalData == null || subChipDesc.InternalData.Length == 0)
+			if (ChipTypeHelper.IsByteRomType(description.ChipType))
+			{
+				int fullWords = ChipTypeHelper.GetByteRomSize(description.ChipType) >> 2;
+				InternalData = new uint[fullWords];
+				if (subChipDesc.InternalData is { Length: > 0 })
+				{
+					Array.Copy(subChipDesc.InternalData, InternalData, Math.Min(subChipDesc.InternalData.Length, fullWords));
+				}
+			}
+			else if (subChipDesc.InternalData == null || subChipDesc.InternalData.Length == 0)
 			{
 				InternalData = DescriptionCreator.CreateDefaultInstanceData(description.ChipType);
 			}

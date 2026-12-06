@@ -23,7 +23,12 @@ namespace DLS.Game
 					ChipType.Clock,
 					ChipType.Pulse,
 					ChipType.Key,
-					ChipType.TriStateBuffer
+					ChipType.Keyboard,
+					ChipType.TriStateBuffer,
+					ChipType.Rng_8Bit,
+					ChipType.Halt,
+					ChipType.Const_Low,
+					ChipType.Const_High
 				),
 				CreateChipCollection("IN/OUT",
 					ChipType.In_1Bit,
@@ -49,11 +54,22 @@ namespace DLS.Game
 				CreateChipCollection("DISPLAY",
 					ChipType.SevenSegmentDisplay,
 					ChipType.DisplayDot,
+					ChipType.DisplayDot_128x64,
 					ChipType.DisplayRGB,
+					ChipType.DisplayRGB_64x64,
 					ChipType.DisplayLED
 				),
+				CreateChipCollection("AUDIO",
+					ChipType.Buzzer
+				),
 				CreateChipCollection("MEMORY",
-					ChipType.Rom_256x16
+					ChipType.Rom_256x16,
+					ChipType.Rom_4Kx8,
+					ChipType.Rom_64Kx8,
+					ChipType.Ram_256x8,
+					ChipType.Ram_4Kx8,
+					ChipType.Ram_128Kx8,
+					ChipType.Ram_1Mx8
 				)
 			};
 		}

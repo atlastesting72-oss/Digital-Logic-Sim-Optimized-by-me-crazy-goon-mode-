@@ -43,6 +43,76 @@ namespace DLS.Simulation
 			isLazy = true;
 		}
 
+		public static void RandomizePackedRam(uint[] state)
+		{
+			if (state == null || state.Length <= 1) return;
+			int wordCount = state.Length - 1;
+			uint s = Simulator.NextRandomUInt();
+			for (int i = 0; i < wordCount; i++)
+			{
+				s = unchecked(s * 747796405u + 2891336453u);
+				uint w = unchecked(((s >> ((int)(s >> 28) + 4)) ^ s) * 277803737u);
+				state[i] = w ^ (w >> 22);
+			}
+		}
+
+		public static void ClearPackedRam(uint[] state)
+		{
+			if (state == null || state.Length <= 1) return;
+			Array.Clear(state, 0, state.Length - 1);
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static byte ReadPackedByte(uint[] words, int addr)
+		{
+			return (byte)((words[addr >> 2] >> ((addr & 3) << 3)) & 0xFFu);
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static void WritePackedByte(uint[] words, int addr, byte value)
+		{
+			int wIdx = addr >> 2;
+			int shift = (addr & 3) << 3;
+			words[wIdx] = (words[wIdx] & ~(0xFFu << shift)) | ((uint)value << shift);
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static uint NextChipRngByte(uint[] state)
+		{
+			// Per-chip PCG-RXS-M-XS-32: state[2] = pcgState, state[3] = odd increment
+			uint s = state[2];
+			state[2] = unchecked(s * 747796405u + state[3]);
+			uint word = unchecked(((s >> (int)((s >> 28) + 4)) ^ s) * 277803737u);
+			uint b = ((word >> 22) ^ word) & 0xFFu;
+			state[0] = b;
+			return b;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static byte ReadRamByte(SimChip chip, int addr)
+		{
+			uint[] st = chip.InternalState;
+			if (chip.ChipType == ChipType.dev_Ram_8Bit)
+			{
+				return (byte)(st[addr] & 0xFFu);
+			}
+			return (byte)((st[addr >> 2] >> ((addr & 3) << 3)) & 0xFFu);
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static void WriteRamByte(SimChip chip, int addr, byte value)
+		{
+			uint[] st = chip.InternalState;
+			if (chip.ChipType == ChipType.dev_Ram_8Bit)
+			{
+				st[addr] = value;
+				return;
+			}
+			int wIdx = addr >> 2;
+			int shift = (addr & 3) << 3;
+			st[wIdx] = (st[wIdx] & ~(0xFFu << shift)) | ((uint)value << shift);
+		}
+
 		public void EnsureMaterialized()
 		{
 			if (!isLazy) return;
@@ -99,6 +169,16 @@ namespace DLS.Simulation
 				// first 256 = display buffer, next 256 = back buffer, last = clock state (edge-trigger)
 				InternalState = new uint[addressSize_8Bit * 2 + 1];
 			}
+			else if (ChipType == ChipType.DisplayRGB_64x64)
+			{
+				// 4096 front pixels + 4096 back pixels (12-bit R|G<<4|B<<8) + 1 clock state = 32 KB
+				InternalState = new uint[4096 * 2 + 1];
+			}
+			else if (ChipType == ChipType.DisplayDot_128x64)
+			{
+				// 256 uint front (8192 bits, 32 px/uint) + 256 uint back + 1 clock state = 2 KB
+				InternalState = new uint[256 * 2 + 1];
+			}
 			else if (ChipType is ChipType.dev_Ram_8Bit)
 			{
 				InternalState = new uint[addressSize_8Bit + 1]; // +1 for clock state (edge-trigger)
@@ -114,6 +194,51 @@ namespace DLS.Simulation
 				{
 					InternalState[i] = BitConverter.ToUInt32(randomBytes.Slice(i * 4, 4));
 				}
+			}
+			else if (ChipTypeHelper.IsRamType(ChipType))
+			{
+				// Pack 4 bytes per uint (256B -> 64 uints, 4KB -> 1K, 128KB -> 32K, 1MB -> 256K = 1 MB exact)
+				// Last element stores previous clock state for rising-edge detection.
+				int wordCount = ChipTypeHelper.GetRamByteCount(ChipType) >> 2;
+				InternalState = new uint[wordCount + 1];
+				RandomizePackedRam(InternalState);
+			}
+			else if (ChipTypeHelper.IsByteRomType(ChipType))
+			{
+				int wordCount = ChipTypeHelper.GetByteRomSize(ChipType) >> 2;
+				InternalState = new uint[wordCount];
+				if (internalState is { Length: > 0 })
+				{
+					UpdateInternalState(internalState);
+				}
+			}
+			else if (ChipType == ChipType.Keyboard)
+			{
+				// 0..15 = 64-byte FIFO ring, 16 = head, 17 = count, 18 = lastGlobalSeq, 19 = prevClk
+				InternalState = new uint[20];
+				InternalState[18] = unchecked((uint)SimKeyboardHelper.AsciiSequence);
+			}
+			else if (ChipType == ChipType.Rng_8Bit)
+			{
+				// 0 = latched byte, 1 = prevClk, 2 = pcgState, 3 = pcgInc (odd)
+				InternalState = new uint[4];
+				InternalState[2] = Simulator.NextRandomUInt();
+				InternalState[3] = (Simulator.NextRandomUInt() << 1) | 1u;
+				uint initByte = NextChipRngByte(InternalState);
+				if (OutputPins.Length > 0) OutputPins[0].State = initByte;
+			}
+			else if (ChipType == ChipType.Halt)
+			{
+				// 0 = prevHalt (rising-edge breakpoint trigger)
+				InternalState = new uint[1];
+			}
+			else if (ChipType == ChipType.Const_Low)
+			{
+				if (OutputPins.Length > 0) OutputPins[0].State = PinState.LogicLow;
+			}
+			else if (ChipType == ChipType.Const_High)
+			{
+				if (OutputPins.Length > 0) OutputPins[0].State = PinState.LogicHigh;
 			}
 			// Load in serialized persistent state (rom data, etc.)
 			else if (internalState is { Length: > 0 })
@@ -312,7 +437,21 @@ namespace DLS.Simulation
 			return false;
 		}
 
-		public void UpdateInternalState(uint[] source) => Array.Copy(source, InternalState, InternalState.Length);
+		public void UpdateInternalState(uint[] source)
+		{
+			if (InternalState == null) return;
+			if (source == null || source.Length == 0)
+			{
+				Array.Clear(InternalState, 0, InternalState.Length);
+				return;
+			}
+			int copyLen = Math.Min(source.Length, InternalState.Length);
+			Array.Copy(source, InternalState, copyLen);
+			if (copyLen < InternalState.Length)
+			{
+				Array.Clear(InternalState, copyLen, InternalState.Length - copyLen);
+			}
+		}
 
 		public void Sim_PropagateInputs()
 		{

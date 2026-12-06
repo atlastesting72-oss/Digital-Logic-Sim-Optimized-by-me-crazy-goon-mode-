@@ -63,6 +63,7 @@ namespace DLS.Game
 		volatile bool simThreadActive;
 		public volatile bool advanceSingleSimStep;
 		public volatile int simPausedSingleStepCounter;
+		public volatile bool haltedByBreakpoint;
 		volatile int mainThreadFrameCount;
 		volatile DevPinInstance[] inputPins = Array.Empty<DevPinInstance>();
 		public int targetTicksPerSecond => Mathf.Max(1, description.Prefs_SimTargetStepsPerSecond);
@@ -95,8 +96,12 @@ namespace DLS.Game
 
 			if (UIDrawer.ActiveMenu == UIDrawer.MenuType.None)
 			{
-				Simulator.UpdateKeyboardInputFromMainThread();
+				// Only queue ASCII keystrokes for KEYBOARD chips while simulation is running
+				// (so Space single-stepping while paused doesn't inject spaces into the FIFO).
+				Simulator.UpdateKeyboardInputFromMainThread(!simPaused);
 			}
+
+			if (!simPaused) haltedByBreakpoint = false;
 
 			inputPins = editModeChip.GetInputPins();
 			mainThreadFrameCount++;
@@ -307,6 +312,27 @@ namespace DLS.Game
 				Simulator.NotifyChipInternalStateChanged(simChip);
 			}
 			chip.InternalData[0] = widthNew;
+		}
+
+		// Resolve the live SimChip for a SubChipInstance inside the currently viewed chip (works in Edit & View mode)
+		public bool TryGetViewedSubSimChip(int subChipID, out SimChip simChip)
+		{
+			SimChip parent = ViewedChip?.SimChip;
+			if (parent != null && parent.TryGetSubChipFromID(subChipID, out simChip))
+			{
+				return true;
+			}
+			simChip = null;
+			return false;
+		}
+
+		// Volatile RAM live contents were modified in the inspector; refresh output pin on next tick
+		public void NotifyRamContentsEdited(SimChip ramSimChip)
+		{
+			if (ramSimChip != null)
+			{
+				Simulator.NotifyChipInternalStateChanged(ramSimChip);
+			}
 		}
 
 		// Rom has been edited, so simulation must be updated
@@ -570,7 +596,13 @@ namespace DLS.Game
 					Simulator.stepsPerClockTransition = stepsPerClockTransition;
 					Simulator.RunSimulationStep(simChip, inputPins, curAudio.simAudio);
 					lastSteppedRootChip = simChip;
-					if (tickAccumulator >= 1.0) tickAccumulator -= 1.0;
+					if (Simulator.ConsumeHaltRequest())
+					{
+						description.Prefs_SimPaused = true;
+						haltedByBreakpoint = true;
+						tickAccumulator = 0;
+					}
+					else if (tickAccumulator >= 1.0) tickAccumulator -= 1.0;
 					lastStepTimestamp = Stopwatch.GetTimestamp();
 					simLastMainThreadSyncFrame = -1; // force immediate UpdateStateFromSim below
 				}
@@ -633,6 +665,12 @@ namespace DLS.Game
 					Simulator.RunSimulationStep(simChip, curInputs, curAudio.simAudio);
 					lastSteppedRootChip = simChip;
 					ticksExecuted += 1;
+					if (Simulator.ConsumeHaltRequest())
+					{
+						description.Prefs_SimPaused = true;
+						haltedByBreakpoint = true;
+						simLastMainThreadSyncFrame = -1;
+					}
 					lastStepTimestamp = Stopwatch.GetTimestamp();
 				}
 				else if (!needsImmediateCompileSync)
@@ -671,7 +709,14 @@ namespace DLS.Game
 					lastSteppedRootChip = simChip;
 					ticksExecuted += batchRan;
 					tickAccumulator -= batchRan;
-					if (batchRan < desiredBatch && tickAccumulator > maxBatch)
+					if (Simulator.ConsumeHaltRequest())
+					{
+						description.Prefs_SimPaused = true;
+						haltedByBreakpoint = true;
+						tickAccumulator = 0;
+						simLastMainThreadSyncFrame = -1;
+					}
+					else if (batchRan < desiredBatch && tickAccumulator > maxBatch)
 					{
 						tickAccumulator = maxBatch;
 					}
