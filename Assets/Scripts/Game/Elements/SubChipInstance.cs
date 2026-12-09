@@ -288,18 +288,12 @@ namespace DLS.Game
 		static float PinHalfExtent(PinInstance pin) => PinGridHeight(pin.bitCount) * DrawSettings.GridSize / 2;
 
 		// Grid-units tall a pin slot is on the chip edge
-		public static int PinGridHeight(PinBitCount bitCount)
+		public static int PinGridHeight(PinBitCount bitCount) => bitCount switch
 		{
-			int bits = (int)bitCount;
-			if (bits <= 1) return 2;
-			if (bits <= 4) return 3;
-			if (bits < 16) return 4;
-			// Community-Edit polish: wide pins use a 2-row cell grid whose along-edge extent
-			// matches the wire bundle, so the edge slot must grow to fit it (16-bit -> 6, 32-bit -> 12)
-			int cols = (bits + 1) / 2;
-			float extent = cols * DrawSettings.PinCellSize + (cols - 1) * DrawSettings.PinCellGap;
-			return Mathf.CeilToInt(extent / DrawSettings.GridSize);
-		}
+			PinBitCount.Bit1 => 2,
+			PinBitCount.Bit4 => 3,
+			_ => 4
+		};
 
 		// Community-Edit port (moving pins): raise MinSize to fit pins stacked on all four faces
 		public void updateMinSize()

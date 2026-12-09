@@ -1297,24 +1297,12 @@ namespace DLS.Graphics
 		static void DrawMultiBitPin(PinInstance pin)
 		{
 			Vector2 pinPos = pin.GetWorldPos();
-			int bits = (int)pin.bitCount;
-
-			// Community-Edit polish: wide pins (>= 16 bits) render as a 2-row grid of square cells
-			// (16-bit -> 8x2, 32-bit -> 16x2, variable widths -> ceil(bits / 2) x 2) so the connector
-			// footprint matches the multi-bit wire bundle instead of sitting thinner than the wires
-			bool useCellGrid = bits >= 16;
-			int cols = useCellGrid ? (bits + 1) / 2 : 1;
-			float cellPitch = DrawSettings.PinCellSize + DrawSettings.PinCellGap;
-			float alongEdgeExtent = useCellGrid
-				? cols * DrawSettings.PinCellSize + (cols - 1) * DrawSettings.PinCellGap
-				: SubChipInstance.PinHeightFromBitCount(pin.bitCount);
-			float perpExtent = useCellGrid
-				? 2 * DrawSettings.PinCellSize + DrawSettings.PinCellGap
-				: PinRadius * 2 * 0.95f;
 
 			// Community-Edit port (moving pins): pins on top/bottom faces render as horizontal bars
 			bool isHorizontal = pin.face == 0 || pin.face == 2;
-			Vector2 pinSize = isHorizontal ? new Vector2(alongEdgeExtent, perpExtent) : new Vector2(perpExtent, alongEdgeExtent);
+			float pinWidth = PinRadius * 2 * 0.95f;
+			float pinHeight = SubChipInstance.PinHeightFromBitCount(pin.bitCount);
+			Vector2 pinSize = isHorizontal ? new Vector2(pinHeight, pinWidth) : new Vector2(pinWidth, pinHeight);
 
 			// Determine direction for selection offset (used for mouse interaction)
 			Vector2 offsetDir = Vector2.zero;
@@ -1344,28 +1332,7 @@ namespace DLS.Graphics
 				pinCol = Color.red;
 			}
 
-			if (!useCellGrid)
-			{
-				Draw.Quad(pinPos, pinSize, pinCol);
-				return;
-			}
-
-			// 2-row cell grid: cols along the chip edge, 2 rows perpendicular to it
-			Vector2 alongDir = isHorizontal ? Vector2.right : Vector2.up;
-			Vector2 perpDir = isHorizontal ? Vector2.up : Vector2.right;
-			float halfCols = (cols - 1) * 0.5f;
-			Vector2 cellSize = Vector2.one * DrawSettings.PinCellSize;
-
-			for (int c = 0; c < cols; c++)
-			{
-				float alongOffset = (c - halfCols) * cellPitch;
-				for (int r = 0; r < 2; r++)
-				{
-					float perpOffset = (r - 0.5f) * cellPitch;
-					Vector2 cellCentre = pinPos + alongDir * alongOffset + perpDir * perpOffset;
-					Draw.Quad(cellCentre, cellSize, pinCol);
-				}
-			}
+			Draw.Quad(pinPos, pinSize, pinCol);
 		}
 
 		public static void DrawGrid(Color gridCol)

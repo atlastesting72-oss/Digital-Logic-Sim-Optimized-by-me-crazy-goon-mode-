@@ -42,10 +42,11 @@ namespace DLS.Game
 				PinBitCount.Bit1 => new Vector2Int(1, 1),
 				PinBitCount.Bit4 => new Vector2Int(2, 2),
 				PinBitCount.Bit8 => new Vector2Int(4, 2),
-				PinBitCount.Bit16 => new Vector2Int(4, 4),
-				PinBitCount.Bit32 => new Vector2Int(4, 8),
-				// Variable widths (9-32): 4-column grid, rows sized to fit
-				_ => new Vector2Int(4, ((int)BitCount + 3) / 4)
+				// Community-Edit polish: wide pins use a wide 2-row layout (16-bit -> 8x2, 32-bit -> 16x2)
+				PinBitCount.Bit16 => new Vector2Int(8, 2),
+				PinBitCount.Bit32 => new Vector2Int(16, 2),
+				// Variable widths (9-32): 2-row grid, columns sized to fit
+				_ => new Vector2Int(((int)BitCount + 1) / 2, 2)
 			};
 			StateGridSize = BitCount switch
 			{

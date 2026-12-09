@@ -16,12 +16,6 @@ namespace DLS.Graphics
 		public const float PinHeight16Bit = 0.56f;
 		public const float PinHeight32Bit = 0.69f;
 		public const float PinRadius = PinHeight1Bit / 2;
-		// Community-Edit polish: wide pins (>= 16 bits) render as a 2-row grid of square cells
-		// (16-bit -> 8x2, 32-bit -> 16x2). Cell pitch is chosen so the grid's along-edge extent
-		// matches the multi-bit wire-bundle width ((bits - 1) * WireThickness * 2 * 0.925),
-		// so the connector no longer sits thinner than the wires feeding it.
-		public const float PinCellSize = 0.0775f;
-		public const float PinCellGap = 0.0125f;
 
 		public const FontType FontBold = FontType.JetbrainsMonoBold;
 		public const FontType FontRegular = FontType.JetbrainsMonoRegular;
