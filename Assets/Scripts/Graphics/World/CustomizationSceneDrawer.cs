@@ -4,6 +4,7 @@ using DLS.Game;
 using Seb.Helpers;
 using Seb.Types;
 using Seb.Vis;
+using Seb.Vis.UI;
 using UnityEngine;
 
 namespace DLS.Graphics
@@ -21,6 +22,14 @@ namespace DLS.Graphics
 		static Vector2 mouseDownPos;
 		static Vector2 displayPosInitial;
 		static float displayScaleInitial;
+
+		// Community-Edit port (moving pins): drag a pin to any chip edge
+		const float minPinSpacing = 0.025f;
+		public static bool isDraggingPin;
+		public static bool isPinPositionValid = true;
+		public static PinInstance selectedPin;
+		static float lastValidOffset;
+		static int lastValidFace;
 
 		static SubChipInstance CustomizeChip => ChipSaveMenu.ActiveCustomizeChip;
 
@@ -57,12 +66,128 @@ namespace DLS.Graphics
 				}
 			}
 
+			// Community-Edit port (moving pins): drag pins onto any edge while in the customization scene
+			HandlePinDragging();
+
 			// Display highlighted pin name
 			if (InteractionState.ElementUnderMouse is PinInstance highlightedPin)
 			{
 				Draw.StartLayer(Vector2.zero, 1, false);
 				DevSceneDrawer.DrawPinLabel(highlightedPin);
 			}
+		}
+
+		static void HandlePinDragging() // Community-Edit port (moving pins)
+		{
+			if (InteractionState.MouseIsOverUI) return;
+
+			// Start dragging a pin
+			if (InputHelper.IsMouseDownThisFrame(MouseButton.Left))
+			{
+				if (InteractionState.ElementUnderMouse is PinInstance pin && pin.parent is SubChipInstance)
+				{
+					selectedPin = pin;
+					isDraggingPin = true;
+					lastValidOffset = pin.LocalPosY;
+					lastValidFace = pin.face;
+				}
+			}
+
+			if (isDraggingPin && selectedPin?.parent is SubChipInstance chip)
+			{
+				Vector2 mouseWorld = InputHelper.MousePosWorld;
+				Vector2 localMouse = mouseWorld - chip.Position;
+				Vector2 chipHalfSize = chip.Size / 2;
+
+				// Determine closest edge
+				float distTop = Mathf.Abs(localMouse.y - chipHalfSize.y);
+				float distBottom = Mathf.Abs(localMouse.y + chipHalfSize.y);
+				float distRight = Mathf.Abs(localMouse.x - chipHalfSize.x);
+				float distLeft = Mathf.Abs(localMouse.x + chipHalfSize.x);
+
+				int closestFace = 0;
+				float minDist = distTop;
+				if (distRight < minDist) { closestFace = 1; minDist = distRight; }
+				if (distBottom < minDist) { closestFace = 2; minDist = distBottom; }
+				if (distLeft < minDist) { closestFace = 3; }
+
+				selectedPin.face = closestFace;
+
+				float pinExtent = SubChipInstance.PinGridHeight(selectedPin.bitCount) * DrawSettings.GridSize;
+				bool shouldSnapToGrid = Project.ActiveProject.ShouldSnapToGrid;
+				float maxOffset;
+				float offsetAlongFace;
+
+				if (closestFace == 0 || closestFace == 2)
+				{
+					// Horizontal face -- pin slides along X
+					maxOffset = chipHalfSize.x - pinExtent / 2;
+					float x = Mathf.Clamp(localMouse.x, -maxOffset, maxOffset);
+					offsetAlongFace = shouldSnapToGrid ? GridHelper.SnapToGrid(Mathf.Clamp(localMouse.x, -maxOffset, maxOffset)) : x;
+				}
+				else
+				{
+					// Vertical face -- pin slides along Y
+					maxOffset = chipHalfSize.y - pinExtent / 2;
+					float y = Mathf.Clamp(localMouse.y, -maxOffset, maxOffset);
+					offsetAlongFace = shouldSnapToGrid ? GridHelper.SnapToGrid(Mathf.Clamp(localMouse.y, -maxOffset, maxOffset)) : y;
+				}
+
+				selectedPin.LocalPosY = offsetAlongFace;
+				isPinPositionValid = !DoesPinOverlap(selectedPin, out _);
+
+				// End drag on mouse release
+				if (InputHelper.IsMouseUpThisFrame(MouseButton.Left))
+				{
+					if (isPinPositionValid)
+					{
+						lastValidOffset = offsetAlongFace;
+						lastValidFace = selectedPin.face;
+
+						if (!ChipCustomizationMenu.isCustomLayout)
+						{
+							ChipCustomizationMenu.isCustomLayout = true;
+							UI.GetWheelSelectorState(ChipCustomizationMenu.ID_LayoutOptions).index = 1;
+							ChipSaveMenu.ActiveCustomizeChip.SetCustomLayout(true);
+						}
+					}
+					else
+					{
+						// Revert to the last valid placement
+						selectedPin.LocalPosY = lastValidOffset;
+						selectedPin.face = lastValidFace;
+					}
+
+					isDraggingPin = false;
+					selectedPin = null;
+					isPinPositionValid = true;
+				}
+			}
+		}
+
+		// True when another pin on the same face is closer than the minimum spacing
+		public static bool DoesPinOverlap(PinInstance pin, out PinInstance overlappedPin) // Community-Edit port (moving pins)
+		{
+			overlappedPin = null;
+			if (pin.parent is not SubChipInstance chip) return false;
+
+			for (int i = 0; i < chip.AllPins.Length; i++)
+			{
+				PinInstance otherPin = chip.AllPins[i];
+				if (otherPin == pin || otherPin.face != pin.face) continue;
+
+				float distanceAlongFace = Mathf.Abs(pin.LocalPosY - otherPin.LocalPosY);
+				float pinExtent = SubChipInstance.PinGridHeight(pin.bitCount) * DrawSettings.GridSize;
+				float otherExtent = SubChipInstance.PinGridHeight(otherPin.bitCount) * DrawSettings.GridSize;
+				float requiredSpacing = (pinExtent + otherExtent) / 2 + minPinSpacing;
+
+				if (distanceAlongFace < requiredSpacing)
+				{
+					overlappedPin = otherPin;
+					return true;
+				}
+			}
+			return false;
 		}
 
 		static void HandleKeyboardShortcuts()
@@ -331,12 +456,38 @@ namespace DLS.Graphics
 					Vector2 mouseDelta = InputHelper.MousePosWorld - chipResizeMouseStartPos;
 					Vector2 desiredSize = chipResizeStartSize + Vector2.Scale(dir, mouseDelta) * 2;
 
-					// Always snap chip height so that pins align with grid lines/centers
-					float deltaY = GridHelper.SnapToGrid(desiredSize.y - chip.MinSize.y);
-					desiredSize.y = chip.MinSize.y + deltaY;
-					// Snap chip width to grid lines if in snap mode
-					if (Project.ActiveProject.ShouldSnapToGrid && dir.x != 0) desiredSize.x = GridHelper.SnapToGridForceEven(desiredSize.x) - DrawSettings.ChipOutlineWidth;
+					// Community-Edit port (moving pins): snaps if snapping is on or if chip has pins on top/bottom faces
+					bool snapX = Project.ActiveProject.ShouldSnapToGrid;
+					if (!snapX && chip.HasCustomLayout)
+					{
+						bool hasXFacePins = false;
+						for (int i = 0; i < chip.AllPins.Length; i++)
+							if (chip.AllPins[i].face == 0 || chip.AllPins[i].face == 2) { hasXFacePins = true; break; }
+						snapX = hasXFacePins;
+					}
 
+					// snaps if snapping is on or if chip has pins on left/right. if default layout then forces snapping on Y
+					bool snapY = true;
+					if (chip.HasCustomLayout)
+					{
+						bool hasYFacePins = false;
+						for (int i = 0; i < chip.AllPins.Length; i++)
+							if (chip.AllPins[i].face == 1 || chip.AllPins[i].face == 3) { hasYFacePins = true; break; }
+						snapY = hasYFacePins || Project.ActiveProject.ShouldSnapToGrid;
+					}
+
+					if (snapY && dir.y != 0)
+					{
+						float deltaY = GridHelper.SnapToGrid(desiredSize.y - chip.MinSize.y);
+						desiredSize.y = chip.MinSize.y + deltaY;
+					}
+
+					if (snapX && dir.x != 0)
+					{
+						desiredSize.x = GridHelper.SnapToGridForceEven(desiredSize.x) - DrawSettings.ChipOutlineWidth;
+					}
+
+					chip.updateMinSize();
 					Vector2 sizeNew = Vector2.Max(desiredSize, chip.MinSize);
 
 					if (sizeNew != chip.Size)

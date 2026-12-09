@@ -22,11 +22,22 @@ namespace DLS.Description
 		public int Prefs_SimTargetStepsPerSecond;
 		public int Prefs_SimStepsPerClockTick;
 
-		// List of all player-created chips (in order of creation -- oldest first)
-		public string[] AllCustomChipNames;
+		// Stats (Community-Edit port). Null/default in older saves; normalized on load.
+		public ulong StepsRanSinceCreated;
+		public CustomStopwatch TimeSpentSinceCreated;
 
-		public List<StarredItem> StarredList;
-		public List<ChipCollection> ChipCollections;
+	// List of all player-created chips (in order of creation -- oldest first)
+	public string[] AllCustomChipNames;
+
+	// Variable-width pins the player created via the special chip maker (Community-Edit port).
+	// Widths outside the default 1/4/8/16/32 set. Null in older saves (normalized to empty on load).
+	public List<int> CustomPinBitCounts;
+
+	// Custom split/merge pairs the player created (Big must be a multiple of Small, both <= 32).
+	public List<SplitMergePair> SplitMergePairs;
+
+	public List<StarredItem> StarredList;
+	public List<ChipCollection> ChipCollections;
 
 		// ---- Helper functions ----
 		public bool IsStarred(string chipName, bool isCollection)
@@ -40,8 +51,21 @@ namespace DLS.Description
 		}
 	}
 
-	public struct StarredItem
+	// Custom split/merge pair: Big = wide pin width, Small = narrow pin width (Big % Small == 0)
+	public struct SplitMergePair
 	{
+		public int Big;
+		public int Small;
+
+		public SplitMergePair(int big, int small)
+		{
+			Big = big;
+			Small = small;
+		}
+	}
+
+public struct StarredItem
+{
 		public string Name;
 		public bool IsCollection;
 

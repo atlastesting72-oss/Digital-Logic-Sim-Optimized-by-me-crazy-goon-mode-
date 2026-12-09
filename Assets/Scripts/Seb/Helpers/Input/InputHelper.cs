@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using Seb.Helpers.InputHandling;
 using Seb.Types;
+using System;
 using UnityEngine;
 
 namespace Seb.Helpers
@@ -25,6 +27,178 @@ namespace Seb.Helpers
 		public static bool AnyKeyOrMouseDownThisFrame => InputSource.AnyKeyOrMouseDownThisFrame;
 		public static bool AnyKeyOrMouseHeldThisFrame => InputSource.AnyKeyOrMouseHeldThisFrame;
 		public static Vector2 MouseScrollDelta => InputSource.MouseScrollDelta;
+
+		// ---- Community-Edit port: key-chip key system ----
+
+		// Pseudo key codes for scroll-wheel input (outside Unity's KeyCode range)
+		public const int KeyCodeScrollDown = 99997;
+		public const int KeyCodeScrollUp = 99999;
+
+		// List of keys that can be used as input to key chips
+		public static readonly KeyCode[] ValidInputKeys =
+		{
+			// Letters
+			KeyCode.A, KeyCode.B, KeyCode.C, KeyCode.D, KeyCode.E, KeyCode.F, KeyCode.G,
+			KeyCode.H, KeyCode.I, KeyCode.J, KeyCode.K, KeyCode.L, KeyCode.M, KeyCode.N,
+			KeyCode.O, KeyCode.P, KeyCode.Q, KeyCode.R, KeyCode.S, KeyCode.T, KeyCode.U,
+			KeyCode.V, KeyCode.W, KeyCode.X, KeyCode.Y, KeyCode.Z,
+
+			// Numbers
+			KeyCode.Alpha0, KeyCode.Alpha1, KeyCode.Alpha2, KeyCode.Alpha3, KeyCode.Alpha4,
+			KeyCode.Alpha5, KeyCode.Alpha6, KeyCode.Alpha7, KeyCode.Alpha8, KeyCode.Alpha9,
+
+			// Symbols
+			KeyCode.BackQuote, KeyCode.Minus, KeyCode.Equals, KeyCode.LeftBracket,
+			KeyCode.RightBracket, KeyCode.Semicolon, KeyCode.Quote, KeyCode.Comma,
+			KeyCode.Period, KeyCode.Slash, KeyCode.Backslash,
+
+			// Keypad
+			KeyCode.Keypad0, KeyCode.Keypad1, KeyCode.Keypad2, KeyCode.Keypad3,
+			KeyCode.Keypad4, KeyCode.Keypad5, KeyCode.Keypad6, KeyCode.Keypad7,
+			KeyCode.Keypad8, KeyCode.Keypad9, KeyCode.KeypadDivide, KeyCode.KeypadEnter,
+			KeyCode.KeypadEquals, KeyCode.KeypadMinus, KeyCode.KeypadPlus, KeyCode.KeypadMultiply,
+			KeyCode.KeypadPeriod,
+
+			// Controls
+			KeyCode.Tab, KeyCode.Return, KeyCode.Escape, KeyCode.Space, KeyCode.Delete,
+			KeyCode.Backspace, KeyCode.Insert, KeyCode.Home, KeyCode.End, KeyCode.PageUp,
+			KeyCode.PageDown, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.UpArrow,
+			KeyCode.DownArrow, KeyCode.CapsLock, KeyCode.Numlock, KeyCode.ScrollLock,
+			KeyCode.Print, KeyCode.Pause, KeyCode.Clear, KeyCode.LeftControl, KeyCode.RightControl,
+			KeyCode.LeftShift, KeyCode.RightShift, KeyCode.LeftAlt, KeyCode.RightAlt, KeyCode.LeftMeta,
+			KeyCode.RightMeta,
+
+			// Function Keys
+			KeyCode.F1, KeyCode.F2, KeyCode.F3, KeyCode.F4, KeyCode.F5, KeyCode.F6,
+			KeyCode.F7, KeyCode.F8, KeyCode.F9, KeyCode.F10, KeyCode.F11, KeyCode.F12,
+
+			// Mouse keys
+			KeyCode.Mouse0, KeyCode.Mouse1, KeyCode.Mouse2, KeyCode.Mouse3, KeyCode.Mouse4,
+			KeyCode.Mouse5, KeyCode.Mouse6,
+
+			// No key pressed key
+			KeyCode.None,
+
+			// Scrolling keys
+			(KeyCode)KeyCodeScrollDown, (KeyCode)KeyCodeScrollUp // Scroll Down, Scroll Up
+		};
+
+		// Keys that only register while "special keys mode" is active (toggled with RightAlt + F12)
+		public static readonly KeyCode[] ModifierKeys =
+		{
+			KeyCode.LeftControl, KeyCode.RightControl,
+			KeyCode.LeftShift, KeyCode.RightShift,
+			KeyCode.LeftAlt, KeyCode.RightAlt,
+			(KeyCode)KeyCodeScrollDown, // Scroll Down
+			(KeyCode)KeyCodeScrollUp    // Scroll Up
+		};
+
+		static readonly Dictionary<KeyCode, string> KeysRenameMap = new Dictionary<KeyCode, string>
+		{
+			{ KeyCode.None, "No Key" },
+			{ KeyCode.Backspace, "Backspace" }, { KeyCode.Tab, "Tab" }, { KeyCode.Clear, "Clear" },
+			{ KeyCode.Return, "Return" }, { KeyCode.Pause, "Pause" }, { KeyCode.Escape, "Esc" },
+			{ KeyCode.Space, "Space" },
+			{ KeyCode.KeypadPeriod, "Keypad ." }, { KeyCode.KeypadMultiply, "Keypad *" },
+			{ KeyCode.KeypadPlus, "Keypad +" }, { KeyCode.KeypadMinus, "Keypad -" },
+			{ KeyCode.KeypadDivide, "Keypad /" }, { KeyCode.KeypadEnter, "Keypad Enter" },
+			{ KeyCode.KeypadEquals, "Keypad =" },
+			{ KeyCode.UpArrow, "Up Arrow" }, { KeyCode.DownArrow, "Down Arrow" },
+			{ KeyCode.RightArrow, "Right Arrow" }, { KeyCode.LeftArrow, "Left Arrow" },
+			{ KeyCode.Insert, "Insert" }, { KeyCode.Home, "Home" },
+			{ KeyCode.End, "End" }, { KeyCode.PageUp, "Page Up" }, { KeyCode.PageDown, "Page Down" },
+			{ KeyCode.LeftShift, "Left Shift" }, { KeyCode.RightShift, "Right Shift" },
+			{ KeyCode.LeftControl, "Left Ctrl" }, { KeyCode.RightControl, "Right Ctrl" },
+			{ KeyCode.LeftAlt, "Left Alt" }, { KeyCode.RightAlt, "Right Alt" },
+			{ KeyCode.LeftMeta, "Left Meta" }, { KeyCode.RightMeta, "Right Meta" },
+			{ KeyCode.CapsLock, "Caps Lock" }, { KeyCode.Numlock, "Num Lock" },
+			{ KeyCode.ScrollLock, "Scroll Lock" },
+			{ KeyCode.Quote, "Quote" }, { KeyCode.Comma, "," }, { KeyCode.Minus, "-" },
+			{ KeyCode.Period, "." }, { KeyCode.Slash, "/" }, { KeyCode.Semicolon, ";" },
+			{ KeyCode.Equals, "=" }, { KeyCode.LeftBracket, "[" }, { KeyCode.Backslash, "\\" },
+			{ KeyCode.RightBracket, "]" }, { KeyCode.BackQuote, "`" },
+			{ KeyCode.F1, "F1" }, { KeyCode.F2, "F2" }, { KeyCode.F3, "F3" }, { KeyCode.F4, "F4" },
+			{ KeyCode.F5, "F5" }, { KeyCode.F6, "F6" }, { KeyCode.F7, "F7" }, { KeyCode.F8, "F8" },
+			{ KeyCode.F9, "F9" }, { KeyCode.F10, "F10" }, { KeyCode.F11, "F11" }, { KeyCode.F12, "F12" },
+			{ KeyCode.Mouse0, "Mouse Left" }, { KeyCode.Mouse1, "Mouse Right" }, { KeyCode.Mouse2, "Mouse Middle" },
+			{ KeyCode.Mouse3, "Mouse 4" }, { KeyCode.Mouse4, "Mouse 5" }, { KeyCode.Mouse5, "Mouse 6" }, { KeyCode.Mouse6, "Mouse 7" }
+		};
+
+		// Human-readable name for a KeyCode (or scroll pseudo-key) bound to a key chip
+		public static void TickPreciseKeyLogging() // Only tick when necessary (for example, controls screen) (Community-Edit port)
+		{
+			for (int i = 0; i < keycodes.Length; i++)
+			{
+				keysPressed[i] = Input.GetKey((KeyCode)keycodes[i]);
+			}
+		}
+
+		public static KeyCode GetFirstValidKeyCodePressed() // returns the first valid keycode pressed in the order provided in the enum (Community-Edit port)
+		{
+			KeyCode pressed = KeyCode.None;
+			for (int i = 0; i < keysPressed.Length; ++i)
+			{
+				if (keysPressed[i]) { pressed = (KeyCode)keycodes[i]; break; }
+			}
+			return pressed;
+		}
+
+		public static void InitiatePreciseKeyLogging() // Community-Edit port
+		{
+			keycodes = GetKeyCodeValues();
+			keysPressed = new bool[keycodes.Length];
+		}
+
+		static int[] keycodes = Array.Empty<int>();
+		static bool[] keysPressed = Array.Empty<bool>();
+
+		static int[] GetKeyCodeValues()
+		{
+			int[] keys = (int[])System.Enum.GetValues(typeof(KeyCode));
+			int keyCount = 0;
+
+			for (int i = 0; i < keys.Length; i++)
+			{
+				if (!(keys[i] >= 323 & keys[i] <= 509)) // removes unwanted mouse and joystick values (keeps only keyboard)
+				{
+					keyCount++;
+				}
+			}
+
+			int[] validKeys = new int[keyCount];
+			int j = 0;
+			for (int i = 0; i < keys.Length; i++)
+			{
+				if (!(keys[i] >= 323 & keys[i] <= 509))
+				{
+					validKeys[j] = keys[i];
+					j++;
+				}
+			}
+
+			return validKeys;
+		}
+
+		public static string UintToKeyName(uint inputUint)
+		{
+			if (inputUint == KeyCodeScrollDown) return "Scroll Down";
+			if (inputUint == KeyCodeScrollUp) return "Scroll Up";
+			if ((KeyCode)inputUint == KeyCode.None) return "No Key";
+
+			KeyCode keyCodeInput = (KeyCode)inputUint;
+			if (KeysRenameMap.TryGetValue(keyCodeInput, out string correctName)) return correctName;
+			return keyCodeInput.ToString();
+		}
+
+		// First key (in ValidInputKeys order) currently held, for capture UIs
+		public static KeyCode GetKeyCodePressedThisFrame()
+		{
+			foreach (KeyCode k in ValidInputKeys)
+			{
+				if (k != KeyCode.None && IsKeyHeld(k)) return k;
+			}
+			return KeyCode.None;
+		}
 
 		public static Camera WorldCam
 		{
@@ -52,6 +226,10 @@ namespace Seb.Helpers
 		public static bool ShiftIsHeld => IsKeyHeld(KeyCode.LeftShift) || IsKeyHeld(KeyCode.RightShift);
 		public static bool CtrlIsHeld => IsKeyHeld(KeyCode.LeftControl) || IsKeyHeld(KeyCode.RightControl);
 		public static bool AltIsHeld => IsKeyHeld(KeyCode.LeftAlt) || IsKeyHeld(KeyCode.RightAlt);
+		public static bool RightAltIsHeld => IsKeyHeld(KeyCode.RightAlt); // Community-Edit port (lock mode shortcut)
+
+		// So we can lock the game in place for good wiring testing (users) (Community-Edit port)
+		public static bool LockMode = false;
 
 		public static bool IsKeyDownThisFrame(KeyCode key) => InputSource.IsKeyDownThisFrame(key);
 		public static bool IsKeyUpThisFrame(KeyCode key) => InputSource.IsKeyUpThisFrame(key);

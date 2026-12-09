@@ -251,6 +251,7 @@ namespace DLS.Graphics
 						int buttonIndex_moveStep = DrawHorizontalButtonGroup(buttonNames_moveSingleStep, interactableStates_move, ref topLeft, panelContentBounds.Width);
 						int buttonIndex_moveJump = DrawHorizontalButtonGroup(buttonNames_jump, interactableStates_move, ref topLeft, panelContentBounds.Width);
 						ChipActionButtons(selectedChipName, ref topLeft, panelContentBounds.Width);
+						bool chipStats = DrawHorizontalButtonGroup(new[] { "STATS" }, null, ref topLeft, panelContentBounds.Width) == 0; // Community-Edit port
 
 						bool moveSingleStepDown = buttonIndex_moveStep == 1;
 						bool moveJumpDown = buttonIndex_moveJump == 1;
@@ -261,6 +262,12 @@ namespace DLS.Graphics
 						if (toggleStarred)
 						{
 							project.SetStarred(selectedChipName, !isStarred, false);
+						}
+
+						if (chipStats) // Community-Edit port: chip stats menu
+						{
+							ChipStatsMenu.SetChip(selectedChipName);
+							UIDrawer.SetActiveMenu(UIDrawer.MenuType.ChipStats);
 						}
 
 						if (moveSingleStepDown || moveJumpDown) // Move chip down
@@ -313,11 +320,18 @@ namespace DLS.Graphics
 						interactableStates_renameDelete[0] = canRenameOrDelete;
 						interactableStates_renameDelete[1] = canRenameOrDelete;
 						int buttonIndexEditCollection = DrawHorizontalButtonGroup(buttonNames_collectionRenameOrDelete, interactableStates_renameDelete, ref topLeft, panelContentBounds.Width);
+						bool collectionStats = DrawHorizontalButtonGroup(new[] { "STATS" }, null, ref topLeft, panelContentBounds.Width) == 0; // Community-Edit port
 
 						// ---- Handle button inputs ----
 						if (toggleStarred)
 						{
 							project.SetStarred(collection.Name, !isStarred, true);
+						}
+
+						if (collectionStats) // Community-Edit port: collection stats menu
+						{
+							CollectionStatsMenu.SetCollection(collection.Name);
+							UIDrawer.SetActiveMenu(UIDrawer.MenuType.CollectionStats);
 						}
 
 						if (buttonIndexEditCollection == 0) // Rename collection

@@ -44,6 +44,7 @@ namespace DLS.Simulation
 		const byte FlagHasGatedFanout = 1 << 4;
 		const byte FlagFeedsLargeBus = 1 << 5;
 		const byte FlagDLatchInvertOut0 = 1 << 6;
+		const byte FlagWide = 1 << 7; // node operates on a wide (17-32 bit) signal: also read/write signalsHi
 
 		static readonly byte[] DeBruijn64 =
 		{
@@ -96,7 +97,16 @@ namespace DLS.Simulation
 			RomPacked,        // Packed 4-bytes/uint persistent byte ROM (4KB, 64KB)
 			Keyboard,         // ASCII 64-byte FIFO input (NEXT, CLEAR, CLOCK -> KEY[8], READY[1])
 			Rng8Bit,          // 8-bit hardware entropy PCG-32 (CLOCK -> OUT[8]; free-runs when CLOCK unwired)
-			Halt              // 1-bit rising-edge simulation pause breakpoint (HALT -> none)
+			Halt,             // 1-bit rising-edge simulation pause breakpoint (HALT -> none)
+			SplitVar,         // Variable-width splitter (Aux = big<<8 | small; Community-Edit port)
+			MergeVar,         // Variable-width merger (Aux = big<<8 | small)
+			CopyWide,         // Wide (17-32 bit) cycle-break copy: duplicates both packed words
+			StateOut,         // Community-Edit port: BUTTON/TOGGLE/CONSTANT-8 (Aux = state index; Flags bit0 = 8-bit mask)
+			Detector,         // Community-Edit port: 0/1/Z input detector ("0","1","Z" outputs)
+			Eeprom256x16,     // Community-Edit port: persistent 256x16 EEPROM (rising-edge write)
+			Rtc,              // Community-Edit port: unix TIME[32] output
+			RgbTouch,         // Community-Edit port: 16x16 RGB touchscreen (touch -> TOUCH POS/TOUCHED)
+			Sps               // Community-Edit port: SPCT[16], SPS[16] + overflow flags
 		}
 
 		// 32-byte compact node layout (2 nodes per 64-byte cache line)
@@ -324,6 +334,7 @@ namespace DLS.Simulation
 		{
 			public SimPin Pin;
 			public int Signal;
+			public int SignalHi; // -1 when the signal is not wide
 		}
 
 		struct ColorSyncBinding
@@ -331,6 +342,7 @@ namespace DLS.Simulation
 			public SimPin TargetPin;
 			public SimPin[] DirectDrivers;
 			public int[] DriverSignals;
+			public int[] DriverSignalsHi; // null for narrow circuits; per-driver wide-signal index or -1 (Community-Edit port)
 			public int SingleSourceID;
 			public int SingleSourceParentID;
 		}
@@ -375,6 +387,8 @@ namespace DLS.Simulation
 
 		readonly FlatNode[] nodes;
 		readonly uint[] signals;
+		readonly uint[] signalsHi; // null when no wide (17-32 bit) signals exist -> zero overhead for existing circuits
+		readonly bool[] sigIsWide; // null when signalsHi is null
 		readonly int[] auxInputs;
 		readonly int[] fanoutNodes;
 		readonly int[] sigFanoutStart;
@@ -411,6 +425,7 @@ namespace DLS.Simulation
 		// Spontaneous change trackers
 		uint lastClockOutput = 0xFFFFFFFFu;
 		ulong lastKeyMask = ulong.MaxValue;
+		ulong lastKeyMaskHi = ulong.MaxValue;
 		int lastAsciiSeq = int.MinValue;
 		uint raceSwapSeed;
 		bool initializedFirstTick;
@@ -432,6 +447,8 @@ namespace DLS.Simulation
 			SimChip rootChip,
 			FlatNode[] nodes,
 			uint[] signals,
+			uint[] signalsHi,
+			bool[] sigIsWide,
 			int[] auxInputs,
 			int[] fanoutNodes,
 			int[] sigFanoutStart,
@@ -464,6 +481,8 @@ namespace DLS.Simulation
 			GatedGroupCount = gatedGroups.Length;
 			this.nodes = nodes;
 			this.signals = signals;
+			this.signalsHi = signalsHi;
+			this.sigIsWide = sigIsWide;
 			this.auxInputs = auxInputs;
 			this.fanoutNodes = fanoutNodes;
 			this.sigFanoutStart = sigFanoutStart;
@@ -687,6 +706,26 @@ namespace DLS.Simulation
 			if (gIdx >= 0) ScheduleGatedGroup(gIdx, -1, -1);
 		}
 
+		// Wide (17-32 bit) portion of a root dev input pin's player state. Handles its own fanout
+		// scheduling because the player may toggle hi bits while the lo word stays unchanged.
+		public void SetRootInputSignalHi(int signalIndex, uint value)
+		{
+			if (signalsHi == null || !sigIsWide[signalIndex]) return;
+			if (signalsHi[signalIndex] == value) return;
+			signalsHi[signalIndex] = value;
+
+			int start = sigFanoutStart[signalIndex];
+			int end = sigFanoutEnd[signalIndex];
+			int[] fanout = fanoutNodes;
+			for (int i = start; i < end; i++)
+			{
+				ScheduleNow(fanout[i]);
+			}
+
+			int gIdx = sigToGatedGroup[signalIndex];
+			if (gIdx >= 0) ScheduleGatedGroup(gIdx, -1, -1);
+		}
+
 		// Thread-safe read of the live address currently applied to a built-in RAM chip
 		public bool TryGetLiveRamAddress(SimChip chip, out int address)
 		{
@@ -798,9 +837,11 @@ namespace DLS.Simulation
 
 			// Wake key chips only when keyboard bitmask changes
 			int[] keys = keyNodes;
-			if (keys.Length > 0 && keyMask != lastKeyMask)
+			ulong keyMaskHi = SimKeyboardHelper.CurrentMaskHi;
+			if (keys.Length > 0 && (keyMask != lastKeyMask || keyMaskHi != lastKeyMaskHi))
 			{
 				lastKeyMask = keyMask;
+				lastKeyMaskHi = keyMaskHi;
 				for (int i = 0; i < keys.Length; i++) ScheduleNow(keys[i]);
 			}
 
@@ -840,9 +881,10 @@ namespace DLS.Simulation
 			if (count <= 0) return 0;
 
 			DrainExternalDirtyNodes();
-			if (keyNodes.Length > 0 && keyMask != lastKeyMask)
+			if (keyNodes.Length > 0 && (keyMask != lastKeyMask || SimKeyboardHelper.CurrentMaskHi != lastKeyMaskHi))
 			{
 				lastKeyMask = keyMask;
+				lastKeyMaskHi = SimKeyboardHelper.CurrentMaskHi;
 				for (int i = 0; i < keyNodes.Length; i++) ScheduleNow(keyNodes[i]);
 			}
 			if (keyboardNodes.Length > 0)
@@ -1114,6 +1156,10 @@ namespace DLS.Simulation
 				case OpCode.Copy:
 					newVal = sigs[node.In0];
 					break;
+				case OpCode.CopyWide:
+					newVal = sigs[node.In0];
+					signalsHi[node.OutBase] = signalsHi[node.In0];
+					break;
 				case OpCode.Lut2_1:
 				{
 					int idx = (int)((sigs[node.In0] & 1u) | ((sigs[node.In1] & 1u) << 1));
@@ -1190,6 +1236,31 @@ namespace DLS.Simulation
 						newVal = (driveOne & ~conflict) | randBits | (allTri << 16);
 						ScheduleNext(nodeIdx);
 					}
+
+					// Wide (17-32 bit) bus/pin: merge the hi words of all drivers the same way.
+					// A driver is skipped for the hi word iff its lo word is fully disconnected
+					// (wide runs drive/tristate as whole words).
+					if ((node.Flags & FlagWide) != 0)
+					{
+						uint driveOneHi = 0;
+						uint driveZeroHi = 0;
+						for (int k = start; k < end; k++)
+						{
+							if (sigs[aux[k]] == Disconnected) continue;
+							uint st = signalsHi[aux[k]];
+							uint driven = (~(st >> 16)) & 0xFFFFu;
+							uint bits = st & driven;
+							driveOneHi |= bits;
+							driveZeroHi |= driven & ~bits;
+						}
+
+						uint conflictHi = driveOneHi & driveZeroHi;
+						uint allTriHi = (~(driveOneHi | driveZeroHi)) & 0xFFFFu;
+						signalsHi[node.OutBase] = conflictHi == 0
+							? driveOneHi | (allTriHi << 16)
+							: (driveOneHi & ~conflictHi) | (Simulator.NextRandomUInt() & conflictHi) | (allTriHi << 16);
+						if (conflictHi != 0 && conflict == 0) ScheduleNext(nodeIdx);
+					}
 					break;
 				}
 				case OpCode.MultiDriverLarge:
@@ -1245,7 +1316,7 @@ namespace DLS.Simulation
 				case OpCode.Key:
 				{
 					uint[] state = internalStates[node.Aux];
-					newVal = SimKeyboardHelper.KeyIsHeldFast(keyMask, (char)state[0]) ? 1u : 0u;
+					newVal = SimKeyboardHelper.KeyIsHeldFast(keyMask, SimKeyboardHelper.CurrentMaskHi, state[0]) ? 1u : 0u;
 					break;
 				}
 				case OpCode.Split_4To1:
@@ -1313,6 +1384,104 @@ namespace DLS.Simulation
 						| ((sigs[aux[s + 0]] & SingleBitMask) << 7);
 					break;
 				}
+				case OpCode.SplitVar:
+				{
+					// Variable-width splitter: MSB-first groups of `small` bits (Aux = big << 8 | small)
+					int small = node.Aux & 0xFF;
+					int big = (node.Aux >> 8) & 0xFF;
+					int count = big / small;
+					int ob = node.OutBase;
+					uint lo = sigs[node.In0];
+					uint hi = (signalsHi != null && sigIsWide[node.In0]) ? signalsHi[node.In0] : 0u;
+					uint smallMask = (1u << small) - 1u;
+					for (int i = 0; i < count; i++)
+					{
+						int loBit = big - (i + 1) * small; // lowest bit index of this group
+						uint outVal;
+						if (loBit + small <= 16)
+						{
+							outVal = ((lo >> loBit) & smallMask) | (((lo >> (loBit + 16)) & smallMask) << 16);
+						}
+						else if (loBit >= 16)
+						{
+							outVal = ((hi >> (loBit - 16)) & smallMask) | (((hi >> loBit) & smallMask) << 16);
+						}
+						else
+						{
+							// Group spans the 16-bit word boundary: compose per bit
+							uint bits = 0;
+							uint tri = 0;
+							for (int b = 0; b < small; b++)
+							{
+								int idx = loBit + b;
+								if (idx < 16)
+								{
+									bits |= ((lo >> idx) & 1u) << b;
+									tri |= ((lo >> (idx + 16)) & 1u) << b;
+								}
+								else
+								{
+									bits |= ((hi >> (idx - 16)) & 1u) << b;
+									tri |= ((hi >> idx) & 1u) << b;
+								}
+							}
+							outVal = bits | (tri << 16);
+						}
+						WriteMultiOutputSignal(ob + i, outVal, currentFrontier, alreadyRanNode);
+					}
+					return;
+				}
+				case OpCode.MergeVar:
+				{
+					// Variable-width merger: MSB-first groups of `small` bits (Aux = big << 8 | small)
+					int small = node.Aux & 0xFF;
+					int big = (node.Aux >> 8) & 0xFF;
+					int count = big / small;
+					int s = node.In0;
+					int[] aux = auxInputs;
+					uint smallMask = (1u << small) - 1u;
+					uint loRes = 0;
+					uint hiRes = 0;
+					for (int i = 0; i < count; i++)
+					{
+						int loBit = big - (i + 1) * small;
+						uint v = sigs[aux[s + i]];
+						uint bits = v & smallMask;
+						uint tri = (v >> 16) & smallMask;
+						if (loBit + small <= 16)
+						{
+							loRes |= bits << loBit;
+							loRes |= tri << (loBit + 16);
+						}
+						else if (loBit >= 16)
+						{
+							hiRes |= bits << (loBit - 16);
+							hiRes |= tri << loBit;
+						}
+						else
+						{
+							// Group spans the 16-bit word boundary: compose per bit
+							for (int b = 0; b < small; b++)
+							{
+								int idx = loBit + b;
+								uint bit = (v >> b) & 1u;
+								uint bitTri = (v >> (b + 16)) & 1u;
+								if (idx < 16)
+								{
+									loRes |= bit << idx;
+									loRes |= bitTri << (idx + 16);
+								}
+								else
+								{
+									hiRes |= bit << (idx - 16);
+									hiRes |= bitTri << idx;
+								}
+							}
+						}
+					}
+					WriteMultiOutputSignal(node.OutBase, loRes, hiRes, currentFrontier, alreadyRanNode);
+					return;
+				}
 				case OpCode.DisplayRGB:
 				{
 					const int addressSpace = 256;
@@ -1350,6 +1519,49 @@ namespace DLS.Simulation
 					WriteMultiOutputSignal(ob + 0, colData & 0xFu, currentFrontier, alreadyRanNode);
 					WriteMultiOutputSignal(ob + 1, (colData >> 4) & 0xFu, currentFrontier, alreadyRanNode);
 					WriteMultiOutputSignal(ob + 2, (colData >> 8) & 0xFu, currentFrontier, alreadyRanNode);
+					return;
+				}
+				case OpCode.RgbTouch: // Community-Edit port: RGB touchscreen (touch outputs fed by draw thread via state)
+				{
+					const int addressSpace = 256;
+					int s = node.In0;
+					int[] aux = auxInputs;
+					uint[] state = internalStates[node.Aux];
+
+					uint addr = sigs[aux[s + 0]] & 0xFFu;
+					bool clockHigh = (sigs[aux[s + 7]] & 1u) == 1u;
+					bool isRisingEdge = clockHigh && state[addressSpace * 2] == 0;
+					state[addressSpace * 2] = clockHigh ? 1u : 0u;
+
+					if (isRisingEdge)
+					{
+						if ((sigs[aux[s + 4]] & 1u) == 1u)
+						{
+							Array.Clear(state, addressSpace, addressSpace);
+						}
+						else if ((sigs[aux[s + 5]] & 1u) == 1u)
+						{
+							uint r = sigs[aux[s + 1]] & 0xFu;
+							uint g = sigs[aux[s + 2]] & 0xFu;
+							uint b = sigs[aux[s + 3]] & 0xFu;
+							state[addr + addressSpace] = r | (g << 4) | (b << 8);
+						}
+
+						if ((sigs[aux[s + 6]] & 1u) == 1u)
+						{
+							Array.Copy(state, addressSpace, state, 0, addressSpace);
+						}
+					}
+
+					uint colData = state[addr];
+					uint touchAddr = state[addressSpace * 2 + 1];
+					uint touched = state[addressSpace * 2 + 2];
+					int ob = node.OutBase;
+					WriteMultiOutputSignal(ob + 0, colData & 0xFu, currentFrontier, alreadyRanNode);
+					WriteMultiOutputSignal(ob + 1, (colData >> 4) & 0xFu, currentFrontier, alreadyRanNode);
+					WriteMultiOutputSignal(ob + 2, (colData >> 8) & 0xFu, currentFrontier, alreadyRanNode);
+					WriteMultiOutputSignal(ob + 3, touchAddr & 0xFFu, currentFrontier, alreadyRanNode);
+					WriteMultiOutputSignal(ob + 4, touched, currentFrontier, alreadyRanNode);
 					return;
 				}
 				case OpCode.DisplayDot:
@@ -1464,6 +1676,66 @@ namespace DLS.Simulation
 					int ob = node.OutBase;
 					WriteMultiOutputSignal(ob + 0, (data >> 8) & 0xFFu, currentFrontier, alreadyRanNode);
 					WriteMultiOutputSignal(ob + 1, data & 0xFFu, currentFrontier, alreadyRanNode);
+					return;
+				}
+			case OpCode.StateOut: // Community-Edit port: BUTTON / TOGGLE / CONSTANT-8 (state word -> output)
+				{
+					uint mask = (node.Flags & 1u) != 0 ? 0xFFu : 1u;
+					newVal = internalStates[node.Aux][0] & mask;
+					break;
+				}
+			case OpCode.Detector: // Community-Edit port: classify input as 0 / 1 / Z
+				{
+					uint s = sigs[node.In0];
+					uint tri = (s >> 16) & 1u;
+					uint bit = s & 1u;
+					int ob = node.OutBase;
+					WriteMultiOutputSignal(ob + 0, ~tri & ~bit & 1u, currentFrontier, alreadyRanNode); // "0" pin
+					WriteMultiOutputSignal(ob + 1, ~tri & bit & 1u, currentFrontier, alreadyRanNode); // "1" pin
+					WriteMultiOutputSignal(ob + 2, tri, currentFrontier, alreadyRanNode); // "Z" pin
+					return;
+				}
+			case OpCode.Eeprom256x16: // Community-Edit port: persistent 256x16 EEPROM (rising-edge write)
+				{
+					int s = node.In0;
+					int[] aux = auxInputs;
+					uint[] state = internalStates[node.Aux];
+					uint addr = sigs[aux[s + 0]] & 0xFFu;
+					bool clockHigh = (sigs[aux[s + 4]] & 1u) == 1u;
+					bool isRisingEdge = clockHigh && state[256] == 0;
+					state[256] = clockHigh ? 1u : 0u;
+
+					if (isRisingEdge && (sigs[aux[s + 3]] & 1u) == 1u)
+					{
+						uint writeData = ((sigs[aux[s + 1]] & 0xFFu) << 8) | (sigs[aux[s + 2]] & 0xFFu);
+						state[addr] = writeData;
+					}
+
+					uint data = state[addr];
+					int ob = node.OutBase;
+					WriteMultiOutputSignal(ob + 0, (data >> 8) & 0xFFu, currentFrontier, alreadyRanNode); // OUT B (hi)
+					WriteMultiOutputSignal(ob + 1, data & 0xFFu, currentFrontier, alreadyRanNode); // OUT A (lo)
+					return;
+				}
+			case OpCode.Rtc: // Community-Edit port: unix TIME[32] (wide pin)
+				{
+					uint t = Simulator.CachedUnixTimeSeconds;
+					internalStates[node.Aux][0] = t;
+					int ob = node.OutBase;
+					WriteMultiOutputSignal(ob + 0, t & 0xFFFFu, (t >> 16) & 0xFFFFu, currentFrontier, alreadyRanNode);
+					return;
+				}
+			case OpCode.Sps: // Community-Edit port: SPCT[16], SPS[16] + overflow flags
+				{
+					uint sps = Simulator.StepsPerSecond;
+					uint spct = Simulator.StepsPerClockStat;
+					internalStates[node.Aux][0] = sps;
+					internalStates[node.Aux][1] = spct;
+					int ob = node.OutBase;
+					WriteMultiOutputSignal(ob + 0, spct & 0xFFFFu, 0u, currentFrontier, alreadyRanNode); // SPCT[16]
+					WriteMultiOutputSignal(ob + 1, sps & 0xFFFFu, 0u, currentFrontier, alreadyRanNode); // SPS[16]
+					WriteMultiOutputSignal(ob + 2, (spct >> 16) != 0 ? 1u : 0u, 0u, currentFrontier, alreadyRanNode); // SPCT overflow
+					WriteMultiOutputSignal(ob + 3, (sps >> 16) != 0 ? 1u : 0u, 0u, currentFrontier, alreadyRanNode); // SPS overflow
 					return;
 				}
 				case OpCode.RomPacked:
@@ -1663,6 +1935,14 @@ namespace DLS.Simulation
 		}
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		// Hi-word-aware variant used by wide producers (SplitVar/MergeVar). The hi value is stored when
+		// the target signal is wide; scheduling/fanout is handled once by the standard lo write.
+		void WriteMultiOutputSignal(int sigIdx, uint newVal, uint newValHi, int currentFrontier, int alreadyRanNode)
+		{
+			if (signalsHi != null && sigIsWide[sigIdx]) signalsHi[sigIdx] = newValHi;
+			WriteMultiOutputSignal(sigIdx, newVal, currentFrontier, alreadyRanNode);
+		}
+
 		void WriteMultiOutputSignal(int sigIdx, uint newVal, int currentFrontier, int alreadyRanNode)
 		{
 			uint oldVal = signals[sigIdx];
@@ -1685,6 +1965,9 @@ namespace DLS.Simulation
 		}
 
 		// ---- On-demand UI / View Mode / Display synchronization (called ~60 Hz, NOT per sim tick) ----
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		bool SigIsWide(int sig) => sigIsWide != null && sigIsWide[sig];
+
 		public void SyncObservedChip(SimChip viewedChip)
 		{
 			if (viewedChip == null) return;
@@ -1751,10 +2034,18 @@ namespace DLS.Simulation
 			}
 
 			PinSyncBinding[] ins = sync.InputPins;
-			for (int i = 0; i < ins.Length; i++) ins[i].Pin.State = sigs[ins[i].Signal];
+			for (int i = 0; i < ins.Length; i++)
+			{
+				ins[i].Pin.State = sigs[ins[i].Signal];
+				ins[i].Pin.StateHi = ins[i].SignalHi >= 0 ? signalsHi[ins[i].SignalHi] : 0u;
+			}
 
 			PinSyncBinding[] outs = sync.OutputAndSubchipPins;
-			for (int i = 0; i < outs.Length; i++) outs[i].Pin.State = sigs[outs[i].Signal];
+			for (int i = 0; i < outs.Length; i++)
+			{
+				outs[i].Pin.State = sigs[outs[i].Signal];
+				outs[i].Pin.StateHi = outs[i].SignalHi >= 0 ? signalsHi[outs[i].SignalHi] : 0u;
+			}
 
 			ColorSyncBinding[] cols = sync.ColorBindings;
 			for (int i = 0; i < cols.Length; i++)
@@ -1765,34 +2056,45 @@ namespace DLS.Simulation
 					cb.TargetPin.latestSourceID = cb.SingleSourceID;
 					cb.TargetPin.latestSourceParentChipID = cb.SingleSourceParentID;
 				}
-				else
-				{
-					uint targetState = cb.TargetPin.State;
-					SimPin chosen = cb.DirectDrivers[0];
-					bool foundMatch = false;
+			else
+			{
+				uint targetState = cb.TargetPin.State;
+				uint targetStateHi = signalsHi != null ? cb.TargetPin.StateHi : 0u;
+				SimPin chosen = cb.DirectDrivers[0];
+				bool foundMatch = false;
 
-					for (int d = 0; d < cb.DirectDrivers.Length; d++)
+				for (int d = 0; d < cb.DirectDrivers.Length; d++)
+				{
+					uint ds = sigs[cb.DriverSignals[d]];
+					bool connected = (ds >> 16) != 0xFFFFu;
+					bool valueMatches = ds == targetState;
+
+					if (signalsHi != null && cb.DriverSignalsHi != null && cb.DriverSignalsHi[d] >= 0)
 					{
-						uint ds = sigs[cb.DriverSignals[d]];
-						if ((ds >> 16) != 0xFFFFu)
+						uint dsh = signalsHi[cb.DriverSignalsHi[d]];
+						connected |= (dsh >> 16) != 0xFFFFu;
+						valueMatches &= dsh == targetStateHi;
+					}
+
+					if (connected)
+					{
+						chosen = cb.DirectDrivers[d];
+						if (valueMatches)
 						{
-							chosen = cb.DirectDrivers[d];
-							if (ds == targetState)
-							{
-								foundMatch = true;
-								break;
-							}
+							foundMatch = true;
+							break;
 						}
 					}
-
-					if (!foundMatch && (targetState >> 16) == 0xFFFFu)
-					{
-						chosen = cb.DirectDrivers[0];
-					}
-
-					cb.TargetPin.latestSourceID = chosen.ID;
-					cb.TargetPin.latestSourceParentChipID = chosen.parentChip.ID;
 				}
+
+				if (!foundMatch && (targetState >> 16) == 0xFFFFu && (signalsHi == null || (targetStateHi >> 16) == 0xFFFFu))
+				{
+					chosen = cb.DirectDrivers[0];
+				}
+
+				cb.TargetPin.latestSourceID = chosen.ID;
+				cb.TargetPin.latestSourceParentChipID = chosen.parentChip.ID;
+			}
 			}
 		}
 
@@ -1800,9 +2102,23 @@ namespace DLS.Simulation
 		public void FlushAllSignalsToSimChips()
 		{
 			uint[] sigs = signals;
-			foreach (KeyValuePair<SimPin, int> kv in pinToSignal)
+			if (signalsHi == null)
 			{
-				kv.Key.State = sigs[kv.Value];
+				foreach (KeyValuePair<SimPin, int> kv in pinToSignal)
+				{
+					kv.Key.State = sigs[kv.Value];
+				}
+			}
+			else
+			{
+				uint[] sigsHi = signalsHi;
+				bool[] wide = sigIsWide;
+				foreach (KeyValuePair<SimPin, int> kv in pinToSignal)
+				{
+					int s = kv.Value;
+					kv.Key.State = sigs[s];
+					kv.Key.StateHi = wide[s] ? sigsHi[s] : 0u;
+				}
 			}
 		}
 
@@ -1832,7 +2148,7 @@ namespace DLS.Simulation
 			for (int i = 0; i < viewedChip.InputPins.Length; i++)
 			{
 				SimPin p = viewedChip.InputPins[i];
-				if (pinToSignal.TryGetValue(p, out int sig)) inList.Add(new PinSyncBinding { Pin = p, Signal = sig });
+				if (pinToSignal.TryGetValue(p, out int sig)) inList.Add(new PinSyncBinding { Pin = p, Signal = sig, SignalHi = SigIsWide(sig) ? sig : -1 });
 			}
 
 			// Build single-driver color lookup on demand ONLY for this viewed chip (avoids pinning millions of entries in RAM)
@@ -1860,7 +2176,7 @@ namespace DLS.Simulation
 			for (int i = 0; i < viewedChip.OutputPins.Length; i++)
 			{
 				SimPin p = viewedChip.OutputPins[i];
-				if (pinToSignal.TryGetValue(p, out int sig)) outList.Add(new PinSyncBinding { Pin = p, Signal = sig });
+				if (pinToSignal.TryGetValue(p, out int sig)) outList.Add(new PinSyncBinding { Pin = p, Signal = sig, SignalHi = SigIsWide(sig) ? sig : -1 });
 				TryAddColorBinding(p, colList, localSingleDriver);
 			}
 
@@ -1870,13 +2186,13 @@ namespace DLS.Simulation
 				for (int o = 0; o < sub.OutputPins.Length; o++)
 				{
 					SimPin p = sub.OutputPins[o];
-					if (pinToSignal.TryGetValue(p, out int sig)) outList.Add(new PinSyncBinding { Pin = p, Signal = sig });
+					if (pinToSignal.TryGetValue(p, out int sig)) outList.Add(new PinSyncBinding { Pin = p, Signal = sig, SignalHi = SigIsWide(sig) ? sig : -1 });
 				}
 
 				if (ChipTypeHelper.IsBusOriginType(sub.ChipType) && sub.InputPins.Length > 0)
 				{
 					SimPin busIn = sub.InputPins[0];
-					if (pinToSignal.TryGetValue(busIn, out int sig)) outList.Add(new PinSyncBinding { Pin = busIn, Signal = sig });
+					if (pinToSignal.TryGetValue(busIn, out int sig)) outList.Add(new PinSyncBinding { Pin = busIn, Signal = sig, SignalHi = SigIsWide(sig) ? sig : -1 });
 					TryAddColorBinding(busIn, colList, localSingleDriver);
 				}
 
@@ -1908,11 +2224,21 @@ namespace DLS.Simulation
 				{
 					dSigs[i] = pinToSignal.TryGetValue(arr[i], out int s) ? s : SignalDisconnected;
 				}
+				int[] dSigsHi = null;
+				if (signalsHi != null) // wide circuit: track per-driver hi words for exact color attribution
+				{
+					dSigsHi = new int[arr.Length];
+					for (int i = 0; i < arr.Length; i++)
+					{
+						dSigsHi[i] = dSigs[i] != SignalDisconnected && sigIsWide[dSigs[i]] ? dSigs[i] : -1;
+					}
+				}
 				colList.Add(new ColorSyncBinding
 				{
 					TargetPin = targetPin,
 					DirectDrivers = arr,
-					DriverSignals = dSigs
+					DriverSignals = dSigs,
+					DriverSignalsHi = dSigsHi
 				});
 			}
 			else if (localSingleDriver.TryGetValue(targetPin, out SimPin single))
@@ -1938,7 +2264,7 @@ namespace DLS.Simulation
 				for (int i = 0; i < chip.InputPins.Length; i++)
 				{
 					SimPin p = chip.InputPins[i];
-					if (pinToSignal.TryGetValue(p, out int sig)) outList.Add(new PinSyncBinding { Pin = p, Signal = sig });
+					if (pinToSignal.TryGetValue(p, out int sig)) outList.Add(new PinSyncBinding { Pin = p, Signal = sig, SignalHi = SigIsWide(sig) ? sig : -1 });
 				}
 				return;
 			}
@@ -2046,6 +2372,7 @@ namespace DLS.Simulation
 			public int LutTemplateIndex;
 			public int InlineTruthTable;
 			public int StateIndex;
+			public int Aux; // packed SplitVar/MergeVar dims (big << 8 | small); unused for other ops (Aux assigned at FlatNode emission)
 			public SimChip OwnerChip;
 		}
 
@@ -2433,6 +2760,101 @@ namespace DLS.Simulation
 					for (int o = 0; o < tn.OutCount; o++) newSigProducer[tn.OutBase + o] = n;
 				}
 
+				// 4c) Infer per-signal widths from pin descriptions and tag wide (17-32 bit) nodes.
+				// Widths are uniform along a connected wire run, so only Copy / MultiDriver / TriState
+				// need propagation (Split/MergeVar carry explicit dims; everything else is 1-8 bit).
+				int[] sigWidth = new int[sigCount];
+				foreach (KeyValuePair<SimPin, int> kv in pinSignal)
+				{
+					int w = kv.Key.BitCount;
+					if (w > sigWidth[kv.Value]) sigWidth[kv.Value] = w;
+				}
+
+				bool widthChanged = true;
+				for (int pass = 0; pass < 16 && widthChanged; pass++)
+				{
+					widthChanged = false;
+					for (int n = 0; n < nodeCount; n++)
+					{
+						TempNode tn = orderedTemp[n];
+						int[] ins = tn.InputSignals;
+						switch (tn.Op)
+						{
+							case OpCode.Copy:
+							{
+								int inSig = ins[0];
+								int w = sigWidth[inSig] > sigWidth[tn.OutBase] ? sigWidth[inSig] : sigWidth[tn.OutBase];
+								if (w > sigWidth[inSig]) { sigWidth[inSig] = w; widthChanged = true; }
+								if (w > sigWidth[tn.OutBase]) { sigWidth[tn.OutBase] = w; widthChanged = true; }
+								break;
+							}
+							case OpCode.TriState:
+							{
+								int inSig = ins[0];
+								int w = sigWidth[inSig] > sigWidth[tn.OutBase] ? sigWidth[inSig] : sigWidth[tn.OutBase];
+								if (w > sigWidth[inSig]) { sigWidth[inSig] = w; widthChanged = true; }
+								if (w > sigWidth[tn.OutBase]) { sigWidth[tn.OutBase] = w; widthChanged = true; }
+								break;
+							}
+							case OpCode.MultiDriver:
+							{
+								int outW = sigWidth[tn.OutBase];
+								for (int k = 0; k < ins.Length; k++)
+								{
+									int s = ins[k];
+									if (s >= 3 && sigWidth[s] > outW) outW = sigWidth[s];
+								}
+								if (outW > sigWidth[tn.OutBase]) { sigWidth[tn.OutBase] = outW; widthChanged = true; }
+								// All drivers sit on the same wire run: lift driver widths to match
+								for (int k = 0; k < ins.Length; k++)
+								{
+									int s = ins[k];
+									if (s >= 3 && outW > sigWidth[s]) { sigWidth[s] = outW; widthChanged = true; }
+								}
+								break;
+							}
+						}
+					}
+				}
+
+				bool hasWideSignals = false;
+				for (int s = 3; s < sigCount; s++)
+				{
+					if (sigWidth[s] > 16) { hasWideSignals = true; break; }
+				}
+
+				uint[] finalSignalsHi = null;
+				bool[] finalSigIsWide = null;
+				if (hasWideSignals)
+				{
+					finalSignalsHi = new uint[sigCount];
+					finalSigIsWide = new bool[sigCount];
+					for (int s = 0; s < sigCount; s++) finalSigIsWide[s] = sigWidth[s] > 16;
+
+					// Seed hi words from the pins mapped to each wide signal
+					foreach (KeyValuePair<SimPin, int> kv in pinSignal)
+					{
+						int s = kv.Value;
+						if (finalSigIsWide[s]) finalSignalsHi[s] = kv.Key.StateHi;
+					}
+
+					// Tag surviving wide nodes
+					for (int n = 0; n < nodeCount; n++)
+					{
+						TempNode tn = orderedTemp[n];
+						if (tn.Op == OpCode.Copy && finalSigIsWide[tn.OutBase])
+						{
+							tn.Op = OpCode.CopyWide;
+							orderedTemp[n] = tn;
+						}
+						else if (tn.Op == OpCode.MultiDriver && finalSigIsWide[tn.OutBase])
+						{
+							tn.Flags |= FlagWide;
+							orderedTemp[n] = tn;
+						}
+					}
+				}
+
 				// 5) Detect high-fanout gated signals (DLatch.D, TriState.Data, And high-fanout input)
 				int[] totalRawDeg = new int[sigCount];
 				for (int n = 0; n < nodeCount; n++)
@@ -2589,7 +3011,7 @@ namespace DLS.Simulation
 				for (int n = 0; n < nodeCount; n++)
 				{
 					TempNode tn = orderedTemp[n];
-					if (tn.Op == OpCode.MultiDriver && tn.InputSignals.Length >= LargeBusThreshold)
+					if (tn.Op == OpCode.MultiDriver && (tn.Flags & FlagWide) == 0 && tn.InputSignals.Length >= LargeBusThreshold)
 					{
 						if (largeBusList == null)
 						{
@@ -2686,10 +3108,15 @@ namespace DLS.Simulation
 						case OpCode.Not:
 						case OpCode.Buf1:
 						case OpCode.Copy:
+						case OpCode.CopyWide:
 						case OpCode.Split_4To1:
 						case OpCode.Split_8To4:
 						case OpCode.Split_8To1:
 							fn.In0 = ins[0];
+							break;
+						case OpCode.SplitVar:
+							fn.In0 = ins[0];
+							fn.Aux = tn.Aux;
 							break;
 						case OpCode.And:
 						case OpCode.Nand:
@@ -2761,11 +3188,16 @@ namespace DLS.Simulation
 							fn.Aux = tn.StateIndex;
 							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
 							break;
-						case OpCode.Merge_1To4:
-						case OpCode.Merge_1To8:
-							fn.In0 = auxList.Count;
-							for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
-							break;
+					case OpCode.Merge_1To4:
+					case OpCode.Merge_1To8:
+						fn.In0 = auxList.Count;
+						for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
+						break;
+					case OpCode.MergeVar:
+						fn.In0 = auxList.Count;
+						for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
+						fn.Aux = tn.Aux;
+						break;
 						case OpCode.DisplayRGB:
 						case OpCode.DisplayRGB64:
 						case OpCode.DisplayDot:
@@ -2806,6 +3238,33 @@ namespace DLS.Simulation
 							break;
 						case OpCode.Halt:
 							fn.In0 = ins[0];
+							fn.Aux = tn.StateIndex;
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.StateOut: // Community-Edit port: BUTTON / TOGGLE / CONSTANT-8
+							fn.Aux = tn.StateIndex;
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.Detector: // Community-Edit port: 0/1/Z input classification
+							fn.In0 = ins[0];
+							break;
+						case OpCode.Eeprom256x16: // Community-Edit port: persistent EEPROM
+							fn.In0 = auxList.Count;
+							for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
+							fn.Aux = tn.StateIndex;
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.Rtc: // Community-Edit port: unix TIME[32]
+							fn.Aux = tn.StateIndex;
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.Sps: // Community-Edit port: speed statistics
+							fn.Aux = tn.StateIndex;
+							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
+							break;
+						case OpCode.RgbTouch: // Community-Edit port: RGB touchscreen
+							fn.In0 = auxList.Count;
+							for (int k = 0; k < ins.Length; k++) auxList.Add(ins[k]);
 							fn.Aux = tn.StateIndex;
 							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
 							break;
@@ -2862,6 +3321,8 @@ namespace DLS.Simulation
 					root,
 					finalNodes,
 					initialSignals.ToArray(),
+					finalSignalsHi,
+					finalSigIsWide,
 					auxList.Count == 0 ? Array.Empty<int>() : auxList.ToArray(),
 					fanoutNodes,
 					sigFanoutStart,
@@ -2937,9 +3398,9 @@ namespace DLS.Simulation
 				public override int GetHashCode() => hash;
 			}
 
-			static bool IsSequentialStateOp(OpCode op) => op is OpCode.DLatch or OpCode.Ram8Bit or OpCode.RamPacked
+			static bool IsSequentialStateOp(OpCode op) => op is OpCode.DLatch or OpCode.Ram8Bit or OpCode.RamPacked or OpCode.Eeprom256x16
 				or OpCode.Pulse or OpCode.DisplayDot or OpCode.DisplayDot128
-				or OpCode.DisplayRGB or OpCode.DisplayRGB64
+				or OpCode.DisplayRGB or OpCode.DisplayRGB64 or OpCode.RgbTouch
 				or OpCode.Keyboard or OpCode.Rng8Bit or OpCode.Halt;
 
 			static bool IsPureBinary1BitSignal(int sig, int[] sigProducer, List<TempNode> nodes)
@@ -3672,18 +4133,20 @@ namespace DLS.Simulation
 				collapsedEntries.Add((sub, tmpl, nIdx, outBase));
 			}
 
-			void EmitBuiltinNode(SimChip sub)
-			{
-				OpCode op;
-				int stateIdx = -1;
-				SimChip stateOwner = null;
+		void EmitBuiltinNode(SimChip sub)
+		{
+			OpCode op;
+			int stateIdx = -1;
+			SimChip stateOwner = null;
+			int varDims = 0; // SplitVar/MergeVar packed dims (big << 8 | small)
+			int stateOpFlags = 0; // StateOut mask flag (0 = 1-bit, 1 = 8-bit)
 
-				switch (sub.ChipType)
-				{
-					case ChipType.Nand: op = OpCode.Nand; break;
-					case ChipType.TriStateBuffer: op = OpCode.TriState; break;
-					case ChipType.Clock: op = OpCode.Clock; break;
-					case ChipType.Pulse:
+			switch (sub.ChipType)
+			{
+				case ChipType.Nand: op = OpCode.Nand; break;
+				case ChipType.TriStateBuffer: op = OpCode.TriState; break;
+				case ChipType.Clock: op = OpCode.Clock; break;
+				case ChipType.Pulse:
 						op = OpCode.Pulse;
 						stateIdx = AddState(sub.InternalState);
 						stateOwner = sub;
@@ -3693,12 +4156,20 @@ namespace DLS.Simulation
 						stateIdx = AddState(sub.InternalState);
 						stateOwner = sub;
 						break;
-					case ChipType.Split_4To1Bit: op = OpCode.Split_4To1; break;
-					case ChipType.Split_8To4Bit: op = OpCode.Split_8To4; break;
-					case ChipType.Split_8To1Bit: op = OpCode.Split_8To1; break;
-					case ChipType.Merge_1To4Bit: op = OpCode.Merge_1To4; break;
-					case ChipType.Merge_4To8Bit: op = OpCode.Merge_4To8; break;
-					case ChipType.Merge_1To8Bit: op = OpCode.Merge_1To8; break;
+				case ChipType.Split_4To1Bit: op = OpCode.Split_4To1; break;
+				case ChipType.Split_8To4Bit: op = OpCode.Split_8To4; break;
+				case ChipType.Split_8To1Bit: op = OpCode.Split_8To1; break;
+				case ChipType.Merge_1To4Bit: op = OpCode.Merge_1To4; break;
+				case ChipType.Merge_4To8Bit: op = OpCode.Merge_4To8; break;
+				case ChipType.Merge_1To8Bit: op = OpCode.Merge_1To8; break;
+				case ChipType.Split_Var:
+					op = OpCode.SplitVar;
+					varDims = (sub.InputPins[0].BitCount << 8) | sub.OutputPins[0].BitCount;
+					break;
+				case ChipType.Merge_Var:
+					op = OpCode.MergeVar;
+					varDims = (sub.OutputPins[0].BitCount << 8) | sub.InputPins[0].BitCount;
+					break;
 					case ChipType.DisplayRGB:
 						op = OpCode.DisplayRGB;
 						stateIdx = AddState(sub.InternalState);
@@ -3758,6 +4229,41 @@ namespace DLS.Simulation
 						stateIdx = AddState(sub.InternalState);
 						stateOwner = sub;
 						break;
+					case ChipType.Button:
+					case ChipType.Toggle:
+						op = OpCode.StateOut; // 1-bit state -> OUT
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
+					case ChipType.Const_8Bit:
+						op = OpCode.StateOut; // 8-bit state -> VALUE OUT
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						stateOpFlags = 1;
+						break;
+					case ChipType.Detector:
+						op = OpCode.Detector;
+						break;
+					case ChipType.EEPROM_256x16:
+						op = OpCode.Eeprom256x16;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
+					case ChipType.RTC:
+						op = OpCode.Rtc;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
+					case ChipType.SPS:
+						op = OpCode.Sps;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
+					case ChipType.DisplayRGBTouch:
+						op = OpCode.RgbTouch;
+						stateIdx = AddState(sub.InternalState);
+						stateOwner = sub;
+						break;
 					default:
 						return;
 				}
@@ -3778,7 +4284,9 @@ namespace DLS.Simulation
 					OutCount = outCount,
 					LutTemplateIndex = -1,
 					StateIndex = stateIdx,
-					OwnerChip = stateOwner
+					OwnerChip = stateOwner,
+					Aux = varDims,
+					Flags = (byte)stateOpFlags
 				});
 				builtinEntries.Add((sub, nIdx));
 			}
@@ -3895,6 +4403,17 @@ namespace DLS.Simulation
 
 			static LutTemplate CompileTemplateInternal(SimChip chip)
 			{
+				// Truth tables pack one row per input combination into a single uint word:
+				// pins wider than 8 bits would explode the table and overflow packed outputs.
+				for (int i = 0; i < chip.InputPins.Length; i++)
+				{
+					if (chip.InputPins[i].BitCount > 8) return null;
+				}
+				for (int i = 0; i < chip.OutputPins.Length; i++)
+				{
+					if (chip.OutputPins[i].BitCount > 8) return null;
+				}
+
 				int totalInBits = 0;
 				byte[] inShifts = new byte[chip.InputPins.Length];
 				uint[] inMasks = new uint[chip.InputPins.Length];
@@ -4365,19 +4884,23 @@ namespace DLS.Simulation
 								nandIndexMap[sub] = nands.Count;
 								nands.Add(sub);
 								break;
-							case ChipType.Split_4To1Bit:
-							case ChipType.Split_8To4Bit:
-							case ChipType.Split_8To1Bit:
-							case ChipType.Merge_1To4Bit:
-							case ChipType.Merge_4To8Bit:
-							case ChipType.Merge_1To8Bit:
-							case ChipType.Bus_1Bit:
-							case ChipType.Bus_4Bit:
-							case ChipType.Bus_8Bit:
-							case ChipType.BusTerminus_1Bit:
-							case ChipType.BusTerminus_4Bit:
-							case ChipType.BusTerminus_8Bit:
-								break;
+						case ChipType.Split_4To1Bit:
+						case ChipType.Split_8To4Bit:
+						case ChipType.Split_8To1Bit:
+						case ChipType.Merge_1To4Bit:
+						case ChipType.Merge_4To8Bit:
+						case ChipType.Merge_1To8Bit:
+						case ChipType.Split_Var:
+						case ChipType.Merge_Var:
+						case ChipType.Bus_1Bit:
+						case ChipType.Bus_4Bit:
+						case ChipType.Bus_8Bit:
+						case ChipType.Bus_VarBit:
+						case ChipType.BusTerminus_1Bit:
+						case ChipType.BusTerminus_4Bit:
+						case ChipType.BusTerminus_8Bit:
+						case ChipType.BusTerminus_VarBit:
+							break;
 							default:
 								return false;
 						}

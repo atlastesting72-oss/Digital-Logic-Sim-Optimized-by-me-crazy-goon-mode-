@@ -8,6 +8,16 @@ namespace DLS.SaveSystem
 {
 	public static class Loader
 	{
+		public static ShortcutSettings LoadShortcutSettings() // Community-Edit port
+		{
+			if (File.Exists(SavePaths.ShortcutSettingsPath))
+			{
+				string shortcutsString = File.ReadAllText(SavePaths.ShortcutSettingsPath);
+				return Serializer.DeserializeShortcutSettings(shortcutsString);
+			}
+			return ShortcutSettings.Default();
+		}
+
 		public static AppSettings LoadAppSettings()
 		{
 			if (File.Exists(SavePaths.AppSettingsPath))
@@ -21,14 +31,26 @@ namespace DLS.SaveSystem
 		public static Project LoadProject(string projectName)
 		{
 			ProjectDescription projectDescription = LoadProjectDescription(projectName);
+			NormalizeProjectDescriptionLists(ref projectDescription);
+			// Community-Edit port: stats fields are absent in older saves (null/default) -- initialize them
+			if (projectDescription.TimeSpentSinceCreated == null) projectDescription.TimeSpentSinceCreated = new CustomStopwatch();
+			if (projectDescription.CreationTime == default) projectDescription.CreationTime = DateTime.Now;
 			ChipLibrary chipLibrary = LoadChipLibrary(projectDescription);
 			EnsureNewBuiltinsInCollections(projectDescription, chipLibrary);
 			return new Project(projectDescription, chipLibrary);
 		}
 
+		// Older saves predate the variable-width lists; normalize to empty so defaults are used and
+		// save-state comparisons don't flag phantom "unsaved changes".
+		public static void NormalizeProjectDescriptionLists(ref ProjectDescription desc)
+		{
+			if (desc.CustomPinBitCounts == null) desc.CustomPinBitCounts = new List<int>();
+			if (desc.SplitMergePairs == null) desc.SplitMergePairs = new List<SplitMergePair>();
+		}
+
 		// Ensure newly added built-in chips appear in the expected collections of existing saved projects
 		// (skips any chip already placed in a collection or shadowed by a player custom chip of the same name).
-		static void EnsureNewBuiltinsInCollections(ProjectDescription desc, ChipLibrary lib)
+		public static void EnsureNewBuiltinsInCollections(ProjectDescription desc, ChipLibrary lib)
 		{
 			if (desc.ChipCollections == null) return;
 
@@ -39,8 +61,16 @@ namespace DLS.SaveSystem
 				("BASIC", ChipType.Halt),
 				("BASIC", ChipType.Const_Low),
 				("BASIC", ChipType.Const_High),
+				("BASIC", ChipType.Const_8Bit),
+				("BASIC", ChipType.Detector),
+				("BASIC", ChipType.SPS),
+				("BASIC", ChipType.RTC),
+				("IN/OUT", ChipType.Button),
+				("IN/OUT", ChipType.Toggle),
+				("MEMORY", ChipType.EEPROM_256x16),
 				("DISPLAY", ChipType.DisplayDot_128x64),
 				("DISPLAY", ChipType.DisplayRGB_64x64),
+				("DISPLAY", ChipType.DisplayRGBTouch),
 				("AUDIO", ChipType.Buzzer),
 				("MEMORY", ChipType.Rom_4Kx8),
 				("MEMORY", ChipType.Rom_64Kx8),
@@ -78,6 +108,38 @@ namespace DLS.SaveSystem
 				modified.Add(target);
 			}
 
+			// Variable-width builtins: instance names are width-specific (IN-16, BUS-32, 16-8BIT, ...)
+			(string colName, string name)[] varAdditions =
+			{
+				("IN/OUT", ChipTypeHelper.VarPinName(true, 16)),
+				("IN/OUT", ChipTypeHelper.VarPinName(true, 32)),
+				("IN/OUT", ChipTypeHelper.VarPinName(false, 16)),
+				("IN/OUT", ChipTypeHelper.VarPinName(false, 32)),
+				("MERGE/SPLIT", ChipTypeHelper.VarMergeName(8, 16)),
+				("MERGE/SPLIT", ChipTypeHelper.VarMergeName(16, 32)),
+				("MERGE/SPLIT", ChipTypeHelper.VarSplitName(16, 8)),
+				("MERGE/SPLIT", ChipTypeHelper.VarSplitName(32, 16)),
+				("BUS", ChipTypeHelper.VarBusName(16)),
+				("BUS", ChipTypeHelper.VarBusName(32))
+			};
+
+			for (int i = 0; i < varAdditions.Length; i++)
+			{
+				string name = varAdditions[i].name;
+				if (!lib.IsBuiltinChip(name) || existing.Contains(name)) continue;
+
+				if (!colByName.TryGetValue(varAdditions[i].colName, out ChipCollection target))
+				{
+					target = new ChipCollection(varAdditions[i].colName);
+					desc.ChipCollections.Add(target);
+					colByName[target.Name] = target;
+				}
+
+				target.Chips.Add(name);
+				existing.Add(name);
+				modified.Add(target);
+			}
+
 			foreach (ChipCollection col in modified)
 			{
 				col.UpdateDisplayStrings();
@@ -97,6 +159,7 @@ namespace DLS.SaveSystem
 
 			ProjectDescription desc = Serializer.DeserializeProjectDescriptionFromFile(path);
 			desc.ProjectName = projectName; // Enforce name = directory name (in case player modifies manually -- operations like deleting projects rely on this)
+			NormalizeProjectDescriptionLists(ref desc);
 
 			for (int i = 0; i < desc.StarredList.Count; i++)
 			{
@@ -143,7 +206,7 @@ namespace DLS.SaveSystem
 
 			if (!Directory.Exists(chipDirectoryPath) && customCount > 0) throw new DirectoryNotFoundException(chipDirectoryPath);
 
-			ChipDescription[] allBuiltins = BuiltinChipCreator.CreateAllBuiltinChipDescriptions();
+			ChipDescription[] allBuiltins = BuiltinChipCreator.CreateAllBuiltinChipDescriptions(projectDescription);
 			HashSet<string> customChipNameHashset = new(customCount, ChipDescription.NameComparer);
 
 			for (int i = 0; i < customCount; i++)

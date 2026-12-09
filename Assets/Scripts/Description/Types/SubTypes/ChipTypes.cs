@@ -64,7 +64,24 @@ namespace DLS.Description
 		Rng_8Bit,
 		Halt,
 		Const_Low,
-		Const_High
+		Const_High,
 
+		// ---- Variable-width pins / split / merge / bus (Community-Edit port; appended to preserve serialized enum IDs) ----
+		In_VarBit,        // Input pin, any width (16/32/custom; width carried by the pin description)
+		Out_VarBit,       // Output pin, any width
+		Split_Var,        // Splitter, any (big, small) pair
+		Merge_Var,        // Merger, any (small, big) pair
+		Bus_VarBit,       // Bus origin, any width
+		BusTerminus_VarBit, // Bus terminus, any width
+
+		// ---- Community-Edit input / memory / instrumentation chips (appended to preserve serialized enum IDs) ----
+		Button,           // Momentary push-button input
+		Toggle,           // Latching DIP switch input (saves default state)
+		Const_8Bit,       // Configurable 8-bit constant
+		EEPROM_256x16,    // Writable, persistent, rising-edge 256x16 memory
+		Detector,         // Wire-state detector (OUT 0 / 1 / Z)
+		SPS,              // Steps-per-second + steps-per-clock-tick counters
+		RTC,              // Real-time clock (TIME[32])
+		DisplayRGBTouch   // Clickable RGB display (writes pixel under cursor)
 	}
 }

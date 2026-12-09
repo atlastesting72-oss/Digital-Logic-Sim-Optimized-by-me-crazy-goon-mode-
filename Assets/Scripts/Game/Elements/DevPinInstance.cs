@@ -42,7 +42,10 @@ namespace DLS.Game
 				PinBitCount.Bit1 => new Vector2Int(1, 1),
 				PinBitCount.Bit4 => new Vector2Int(2, 2),
 				PinBitCount.Bit8 => new Vector2Int(4, 2),
-				_ => throw new Exception("Bit count not implemented")
+				PinBitCount.Bit16 => new Vector2Int(4, 4),
+				PinBitCount.Bit32 => new Vector2Int(4, 8),
+				// Variable widths (9-32): 4-column grid, rows sized to fit
+				_ => new Vector2Int(4, ((int)BitCount + 3) / 4)
 			};
 			StateGridSize = BitCount switch
 			{
@@ -58,7 +61,7 @@ namespace DLS.Game
 		{
 			get
 			{
-				int gridDst = BitCount is PinBitCount.Bit1 or PinBitCount.Bit4 ? 6 : 9;
+				int gridDst = BitCount is PinBitCount.Bit1 or PinBitCount.Bit4 ? 6 : BitCount is PinBitCount.Bit8 or PinBitCount.Bit16 ? 9 : 12;
 				return HandlePosition + faceDir * (GridSize * gridDst);
 			}
 		}
@@ -86,9 +89,16 @@ namespace DLS.Game
 			return Maths.BoxesOverlap(selectionCentre, selectionSize, selfBounds.Centre, selfBounds.Size);
 		}
 
+		// Raw combined bit states (0-15 from State, 16-31 from StateHi) with tri flags discarded
+		public uint GetStateDisplayValueRaw()
+		{
+			if ((int)BitCount <= 16) return PinState.GetBitStates(Pin.State);
+			return PinState.GetCombinedBitStates(Pin.State, Pin.StateHi);
+		}
+
 		public int GetStateDecimalDisplayValue()
 		{
-			uint rawValue = PinState.GetBitStates(Pin.State);
+			uint rawValue = GetStateDisplayValueRaw();
 			int displayValue = (int)rawValue;
 
 			if (pinValueDisplayMode == PinValueDisplayMode.SignedDecimal)
@@ -98,6 +108,8 @@ namespace DLS.Game
 
 			return displayValue;
 		}
+
+		public int GetStateHexDisplayValue() => (int)GetStateDisplayValueRaw();
 
 		Bounds2D CreateBoundingBox(float pad)
 		{
@@ -119,7 +131,8 @@ namespace DLS.Game
 
 		public void ToggleState(int bitIndex)
 		{
-			PinState.Toggle(ref Pin.PlayerInputState, bitIndex);
+			if (bitIndex < 16) PinState.Toggle(ref Pin.PlayerInputState, bitIndex);
+			else PinState.ToggleHi(ref Pin.PlayerInputStateHi, bitIndex);
 		}
 
 		public bool PointIsInInteractionBounds(Vector2 point) => PointIsInHandleBounds(point) || PointIsInStateIndicatorBounds(point);

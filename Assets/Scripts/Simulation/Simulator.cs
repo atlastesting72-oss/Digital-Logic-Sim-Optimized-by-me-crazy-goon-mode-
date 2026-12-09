@@ -118,13 +118,20 @@ namespace DLS.Simulation
 				PinInstance p = inputPins[i].Pin;
 				uint playerState = p.PlayerInputState;
 				p.State = playerState;
+				uint playerStateHi = p.PlayerInputStateHi;
+				p.StateHi = playerStateHi;
 
 				int sig = sigIndices[i];
 				if (sig >= 0)
 				{
 					netlist.SetRootInputSignal(sig, playerState);
+					netlist.SetRootInputSignalHi(sig, playerStateHi);
 					SimPin sp = simPins[i];
-					if (sp != null) sp.State = playerState;
+					if (sp != null)
+					{
+						sp.State = playerState;
+						sp.StateHi = playerStateHi;
+					}
 				}
 			}
 		}
@@ -155,8 +162,82 @@ namespace DLS.Simulation
 			cachedInputPinsNetlist = netlist;
 		}
 
+		// ---- Community-Edit port: interactive chip state APIs (called from UI thread) ----
+
+		// Press/release a BUTTON chip (evaluated by the netlist StateOut node each tick)
+		public static void SetButtonPressed(SimChip buttonChip, bool pressed)
+		{
+			if (buttonChip == null || buttonChip.ChipType != ChipType.Button) return;
+			uint newVal = pressed ? 1u : 0u;
+			if (buttonChip.InternalState[0] == newVal) return;
+			buttonChip.InternalState[0] = newVal;
+			NotifyChipInternalStateChanged(buttonChip);
+		}
+
+		// Flip a TOGGLE / DIP-switch chip (persists through the chip's InternalData on save)
+		public static void ToggleSimChipState(SimChip toggleChip)
+		{
+			if (toggleChip == null || toggleChip.ChipType != ChipType.Toggle) return;
+			toggleChip.InternalState[0] = toggleChip.InternalState[0] == 0u ? 1u : 0u;
+			NotifyChipInternalStateChanged(toggleChip);
+		}
+
+		// Set a CONSTANT-8 chip's output value (via its edit menu)
+		public static void SetConstant8Value(SimChip constChip, uint value)
+		{
+			if (constChip == null || constChip.ChipType != ChipType.Const_8Bit) return;
+			value &= 0xFFu;
+			if (constChip.InternalState[0] == value) return;
+			constChip.InternalState[0] = value;
+			NotifyChipInternalStateChanged(constChip);
+		}
+
+		// ---- Speed statistics for the SPS chip (wall-clock rolling window) ----
+		static readonly System.Diagnostics.Stopwatch spsStopwatch = System.Diagnostics.Stopwatch.StartNew();
+		static long spsWindowStartMs;
+		static long spsWindowTicks;
+		static volatile uint cachedStepsPerSecond;
+		static volatile uint cachedStepsPerClock;
+
+		public static uint StepsPerSecond => cachedStepsPerSecond;
+		public static uint StepsPerClockStat => cachedStepsPerClock;
+
+		static void UpdateSpeedStats()
+		{
+			spsWindowTicks++;
+			cachedStepsPerClock = (uint)Math.Max(stepsPerClockTransition, 0);
+			long nowMs = spsStopwatch.ElapsedMilliseconds;
+			long window = nowMs - spsWindowStartMs;
+			// Live rolling estimate (updates every tick), window resets every 500 ms
+			cachedStepsPerSecond = (uint)(spsWindowTicks * 1000L / Math.Max(window, 1));
+			if (window >= 500)
+			{
+				spsWindowStartMs = nowMs;
+				spsWindowTicks = 0;
+			}
+		}
+
+		// ---- Unix time cache for the RTC chip (refreshed at most once per second) ----
+		static long cachedUnixTime;
+		static long unixTimeRefreshMs;
+
+		public static uint CachedUnixTimeSeconds
+		{
+			get
+			{
+				long nowMs = System.Diagnostics.Stopwatch.GetTimestamp() * 1000L / System.Diagnostics.Stopwatch.Frequency;
+				if (nowMs - unixTimeRefreshMs >= 1000 || unixTimeRefreshMs == 0)
+				{
+					cachedUnixTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+					unixTimeRefreshMs = nowMs;
+				}
+				return unchecked((uint)cachedUnixTime);
+			}
+		}
+
 		public static void RunSimulationStep(SimChip rootSimChip, DevPinInstance[] inputPins, SimAudio audioState)
 		{
+			UpdateSpeedStats();
 			Simulator.audioState = audioState;
 			EnsureNetlistCompiled(rootSimChip);
 			SimCompiledNetlist netlist = compiledNetlist;
@@ -172,6 +253,9 @@ namespace DLS.Simulation
 			netlist.StepOneTick(simulationFrame, stepsPerClockTransition, keyMask, audioState, trackAudio);
 
 			if (trackAudio) UpdateAudioState();
+
+			// Community-Edit port: lifetime simulation-step counter for the project stats menu
+			if (Project.ActiveProject != null) Project.ActiveProject.description.StepsRanSinceCreated++;
 		}
 
 		// Execute multiple simulation steps in a tight batch (amortizes input sync, key snapshot, and audio timing).
@@ -197,9 +281,13 @@ namespace DLS.Simulation
 			long frame = simulationFrame;
 			int executed = netlist.StepBatch(ref frame, stepsPerClockTransition, keyMask, audioState, stepCount, deadlineTimestamp);
 			simulationFrame = frame;
+			for (int i = 0; i < executed; i++) UpdateSpeedStats();
 			canDynamicReorderThisFrame = (frame % 100L) == 0L;
 
 			if (trackAudio) UpdateAudioState();
+
+			// Community-Edit port: lifetime simulation-step counter for the project stats menu
+			if (executed > 0 && Project.ActiveProject != null) Project.ActiveProject.description.StepsRanSinceCreated += (ulong)executed;
 			return executed;
 		}
 
@@ -427,7 +515,7 @@ namespace DLS.Simulation
 				}
 				case ChipType.Key:
 				{
-					bool isHeld = SimKeyboardHelper.KeyIsHeld((char)chip.InternalState[0]);
+					bool isHeld = SimKeyboardHelper.KeyIsHeldFast(SimKeyboardHelper.CurrentMask, SimKeyboardHelper.CurrentMaskHi, chip.InternalState[0]);
 					chip.OutputPins[0].State = isHeld ? PinState.LogicHigh : PinState.LogicLow;
 					break;
 				}

@@ -23,12 +23,13 @@ namespace DLS.Game
 
 		public readonly uint[] InternalData;
 		public readonly bool IsBus;
-		public readonly Vector2 MinSize;
+		public Vector2 MinSize; // Community-Edit port: mutable so custom pin layouts can raise it (updateMinSize)
 
 		public readonly string MultiLineName;
 		public readonly PinInstance[] OutputPins;
 		public string activationKeyString; // input char for the 'key chip' type (stored as string to avoid allocating when drawing)
 		public string Label;
+		public bool HasCustomLayout; // Community-Edit port (moving pins): pins placed on custom faces/offsets
 
 		// Cached visual properties to avoid per-frame HSV math and text-bounds measurement
 		bool hasCachedColours;
@@ -78,12 +79,14 @@ namespace DLS.Game
 			IsBus = ChipTypeHelper.IsBusType(ChipType);
 			MultiLineName = CreateMultiLineName(description.Name);
 			MinSize = CalculateMinChipSize(description.InputPins, description.OutputPins, description.Name);
+			HasCustomLayout = !IsBus && description.HasCustomLayout; // Community-Edit port (moving pins); never for auto-laid-out bus chips
 
 			InputPins = CreatePinInstances(description.InputPins, true);
 			OutputPins = CreatePinInstances(description.OutputPins, false);
 			AllPins = new PinInstance[InputPins.Length + OutputPins.Length];
 			Array.Copy(InputPins, 0, AllPins, 0, InputPins.Length);
 			Array.Copy(OutputPins, 0, AllPins, InputPins.Length, OutputPins.Length);
+			if (HasCustomLayout) LoadCustomLayout(description); // Community-Edit port (moving pins)
 			LoadOutputPinColours(subChipDesc.OutputPinColourInfo);
 
 			// Displays
@@ -110,7 +113,7 @@ namespace DLS.Game
 
 				if (ChipType == ChipType.Key)
 				{
-					SetKeyChipActivationChar((char)subChipDesc.InternalData[0]);
+					SetKeyChipActivationKeyCode(subChipDesc.InternalData[0]);
 				}
 
 				if (IsBus && InternalData.Length > 1)
@@ -175,17 +178,172 @@ namespace DLS.Game
 			InternalData[0] = (uint)busPair.ID;
 		}
 
-		public void SetKeyChipActivationChar(char c)
+		// Community-Edit port: sync sim state back into the view instance (toggle/DIP default persists via InternalData on save)
+		public void UpdateInternalData(uint[] source)
+		{
+			int count = Math.Min(source.Length, InternalData.Length);
+			for (int i = 0; i < count; i++)
+			{
+				InternalData[i] = source[i];
+			}
+		}
+
+		// Community-Edit port: bind key chip by Unity KeyCode (or scroll pseudo-key; 0 = "no key pressed").
+		// Handles legacy saves which stored an ASCII char: uppercase letters were saved as 'A'-'Z' (65-90),
+		// which Unity's KeyCode maps to lowercase (A=97), so shift them up; digits already match.
+		public void SetKeyChipActivationKeyCode(uint keyCode)
 		{
 			if (ChipType != ChipType.Key) throw new Exception("Expected KeyChip type, but instead got: " + ChipType);
-			activationKeyString = c.ToString();
-			InternalData[0] = c;
+
+			if (keyCode >= 65 && keyCode <= 90) keyCode += 32; // legacy uppercase ASCII char -> KeyCode letter
+
+			activationKeyString = Seb.Helpers.InputHelper.UintToKeyName(keyCode);
+			InternalData[0] = keyCode;
 		}
 
 		public void UpdatePinLayout()
 		{
-			CalculatePinLayout(InputPins);
-			CalculatePinLayout(OutputPins);
+			if (!HasCustomLayout)
+			{
+				CalculatePinLayout(InputPins);
+				CalculatePinLayout(OutputPins);
+			}
+			else
+			{
+				// Community-Edit port (moving pins): clamp + enforce min spacing on every face
+				CustomLayout(AllPins);
+			}
+		}
+
+		// Community-Edit port (moving pins): clamp custom-layout pins to their faces and push
+		// overlapping pins apart (sweeps both directions so both ends end up inside the chip)
+		void CustomLayout(PinInstance[] pins)
+		{
+			if (pins == null || pins.Length == 0) return;
+
+			for (int faceIdx = 0; faceIdx < 4; faceIdx++)
+			{
+				// Gather pins on this face (no LINQ)
+				int count = 0;
+				for (int i = 0; i < pins.Length; i++)
+					if (pins[i].face == faceIdx) count++;
+
+				if (count == 0) continue;
+				PinInstance[] facePins = new PinInstance[count];
+				int n = 0;
+				for (int i = 0; i < pins.Length; i++)
+					if (pins[i].face == faceIdx) facePins[n++] = pins[i];
+
+				bool isHorizontalFace = faceIdx == 0 || faceIdx == 2; // pins slide along X on top/bottom
+				float chipSpan = isHorizontalFace ? Size.x : Size.y;
+
+				for (int i = 0; i < count; i++)
+				{
+					float half = PinHalfExtent(facePins[i]);
+					float min = -chipSpan / 2 + half;
+					float max = chipSpan / 2 - half;
+					facePins[i].LocalPosY = Mathf.Clamp(facePins[i].LocalPosY, min, max);
+				}
+
+				// Sweep low -> high enforcing required spacing between neighbours
+				Array.Sort(facePins, (a, b) => a.LocalPosY.CompareTo(b.LocalPosY));
+				for (int i = 1; i < count; i++)
+				{
+					PinInstance prev = facePins[i - 1];
+					PinInstance curr = facePins[i];
+					float required = PinHalfExtent(prev) + PinHalfExtent(curr) + DrawSettings.GridSize;
+					float delta = curr.LocalPosY - prev.LocalPosY;
+					if (delta < required)
+					{
+						float half = PinHalfExtent(curr);
+						float max = chipSpan / 2 - half;
+						curr.LocalPosY = Mathf.Min(prev.LocalPosY + required, max);
+					}
+				}
+
+				// Sweep high -> low so the far end also stays inside the chip
+				for (int i = count - 2; i >= 0; i--)
+				{
+					PinInstance prev = facePins[i + 1];
+					PinInstance curr = facePins[i];
+					float required = PinHalfExtent(prev) + PinHalfExtent(curr) + DrawSettings.GridSize;
+					float delta = prev.LocalPosY - curr.LocalPosY;
+					if (delta < required)
+					{
+						float half = PinHalfExtent(curr);
+						float min = -chipSpan / 2 + half;
+						curr.LocalPosY = Mathf.Max(prev.LocalPosY - required, min);
+					}
+				}
+			}
+		}
+
+		// Half-extent of a pin along the edge it slides on (grid-aligned slot height / 2)
+		static float PinHalfExtent(PinInstance pin) => PinGridHeight(pin.bitCount) * DrawSettings.GridSize / 2;
+
+		// Grid-units tall a pin slot is on the chip edge
+		public static int PinGridHeight(PinBitCount bitCount) => bitCount switch
+		{
+			PinBitCount.Bit1 => 2,
+			PinBitCount.Bit4 => 3,
+			_ => 4
+		};
+
+		// Community-Edit port (moving pins): raise MinSize to fit pins stacked on all four faces
+		public void updateMinSize()
+		{
+			if (AllPins == null || AllPins.Length == 0) return;
+			int min0 = 0, min1 = 0, min2 = 0, min3 = 0; // grid units required per face
+			for (int i = 0; i < AllPins.Length; i++)
+			{
+				int gridHeight = PinGridHeight(AllPins[i].bitCount);
+				switch (AllPins[i].face)
+				{
+					case 0: min0 += gridHeight; break;
+					case 1: min1 += gridHeight; break;
+					case 2: min2 += gridHeight; break;
+					default: min3 += gridHeight; break;
+				}
+			}
+
+			float minX = Mathf.Max(min0, min2) * DrawSettings.GridSize;
+			float minY = Mathf.Max(min1, min3) * DrawSettings.GridSize;
+
+			string multiLineName = CreateMultiLineName(Description.Name);
+			bool hasMultiLineName = multiLineName != Description.Name;
+			float nameWidth = hasMultiLineName ? DrawSettings.FontSizeChipName * multiLineName.Length * 0.6f : 0;
+			minX = Mathf.Max(minX, nameWidth);
+
+			MinSize = new Vector2(Mathf.Max(MinSize.x, minX + 2 * DrawSettings.SubChipPinInset), Mathf.Max(MinSize.y, minY + 2 * DrawSettings.SubChipPinInset));
+		}
+
+		public void SetCustomLayout(bool setCustom) => HasCustomLayout = setCustom && !IsBus;
+
+		// Test/preview hook: run the custom-layout clamp+spacing pass on demand
+		public void CustomLayoutPublic() => CustomLayout(AllPins);
+
+		// Community-Edit port (moving pins): load face/offset customizations from the chip description
+		void LoadCustomLayout(ChipDescription chipDesc)
+		{
+			ApplyLayout(InputPins, chipDesc.InputPins);
+			ApplyLayout(OutputPins, chipDesc.OutputPins);
+
+			void ApplyLayout(PinInstance[] pins, PinDescription[] descriptions)
+			{
+				if (descriptions == null) return;
+				for (int i = 0; i < pins.Length; i++)
+				{
+					for (int j = 0; j < descriptions.Length; j++)
+					{
+						if (descriptions[j].ID == pins[i].Address.PinID)
+						{
+							pins[i].face = descriptions[j].face;
+							pins[i].LocalPosY = descriptions[j].LocalOffset;
+							break;
+						}
+					}
+				}
+			}
 		}
 
 		void CalculatePinLayout(PinInstance[] pins)
@@ -364,12 +522,17 @@ namespace DLS.Game
 
 		public static float PinHeightFromBitCount(PinBitCount bitCount)
 		{
-			return bitCount switch
+			int width = (int)bitCount;
+			return width switch
 			{
-				PinBitCount.Bit1 => DrawSettings.PinRadius * 2,
-				PinBitCount.Bit4 => DrawSettings.PinHeight4Bit,
-				PinBitCount.Bit8 => DrawSettings.PinHeight8Bit,
-				_ => throw new Exception("Bit count not implemented " + bitCount)
+				1 => DrawSettings.PinRadius * 2,
+				4 => DrawSettings.PinHeight4Bit,
+				8 => DrawSettings.PinHeight8Bit,
+				16 => DrawSettings.PinHeight16Bit,
+				32 => DrawSettings.PinHeight32Bit,
+				// Variable widths (9-32): interpolate between the fixed sizes
+				<= 16 => DrawSettings.PinHeight16Bit,
+				_ => DrawSettings.PinHeight32Bit
 			};
 		}
 

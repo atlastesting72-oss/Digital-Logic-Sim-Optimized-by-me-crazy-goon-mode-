@@ -249,11 +249,12 @@ namespace DLS.Graphics
 			string text = pin.Name;
 			if (string.IsNullOrWhiteSpace(text)) return;
 
-			const float offsetX = PinRadius + 0.05f;
+			// Community-Edit port (moving pins): face-aware offset so labels read correctly on all four faces
+			Vector2 offset = (PinRadius + 0.05f) * pin.FacingDir;
 			FontType font = FontBold;
 
 			Vector2 size = Draw.CalculateTextBoundsSize(text, FontSizePinLabel, font) + LabelBackgroundPadding;
-			Vector2 centre = pin.GetWorldPos() + pin.ForwardDir * (size.x / 2 + offsetX);
+			Vector2 centre = pin.GetWorldPos() + pin.FacingDir * size / 2 + offset;
 
 			Draw.Quad(centre, size, ActiveTheme.PinLabelCol);
 			Draw.Text(font, text, FontSizePinLabel, centre, Anchor.TextFirstLineCentre, Color.white);
@@ -282,12 +283,20 @@ namespace DLS.Graphics
 
 			if (pin.pinValueDisplayMode != PinValueDisplayMode.HEX)
 			{
-				charCount = StringHelper.CreateIntegerStringNonAlloc(pin.decimalDisplayCharBuffer, pin.GetStateDecimalDisplayValue());
+				if ((int)pin.BitCount > 16 && pin.pinValueDisplayMode == PinValueDisplayMode.UnsignedDecimal)
+				{
+					// 32-bit unsigned values overflow int (CE 32-bit display fix)
+					charCount = StringHelper.CreateUIntegerStringNonAlloc(pin.decimalDisplayCharBuffer, pin.GetStateDisplayValueRaw());
+				}
+				else
+				{
+					charCount = StringHelper.CreateIntegerStringNonAlloc(pin.decimalDisplayCharBuffer, pin.GetStateDecimalDisplayValue());
+				}
 			}
 
 			else
 			{
-				charCount = StringHelper.CreateHexStringNonAlloc(pin.decimalDisplayCharBuffer, pin.GetStateDecimalDisplayValue());
+				charCount = StringHelper.CreateHexStringNonAlloc(pin.decimalDisplayCharBuffer, pin.GetStateHexDisplayValue());
 			}
 
 			FontType font = FontBold;
@@ -442,7 +451,11 @@ namespace DLS.Graphics
 			Vector2 posWorld = posParent + posLocal * parentScale;
 			float scaleWorld = display.Desc.Scale * parentScale;
 
-			if (display.DisplayType is ChipType.Custom)
+			if (ChipTypeHelper.IsClickableDisplayType(display.DisplayType))
+			{
+				bounds = DrawClickableDisplay(display, posParent, parentScale, rootChip, sim); // Community-Edit port
+			}
+			else if (display.DisplayType is ChipType.Custom)
 			{
 				sim = sim?.GetSubChipFromID(display.Desc.SubChipID);
 
@@ -761,6 +774,195 @@ namespace DLS.Graphics
 			Draw.Diamond(centre + offsetX - offsetY, segmentSizeVertical, cols[C]); // right bottom
 
 			return Bounds2D.CreateFromCentreAndSize(centre, boundsSize);
+		}
+
+	public static Bounds2D DrawClickableDisplay(DisplayInstance display, Vector2 posParent, float parentScale, SubChipInstance rootChip, SimChip sim = null)
+		{
+			Bounds2D bounds = Bounds2D.CreateEmpty();
+			Vector2 posLocal = display.Desc.Position;
+			Vector2 posWorld = posParent + posLocal * parentScale;
+			float scaleWorld = display.Desc.Scale * parentScale;
+
+			bool inBounds = false;
+			bool clicked = false;
+
+			// Community-Edit port: interactive displays. Must include isSelected == false handling and
+			// NotifyElementUnderMouse while hovered for the click to win over chip dragging.
+			if (display.DisplayType == ChipType.Button)
+			{
+				(bounds, inBounds, clicked) = DrawInteractable_Button(posWorld, scaleWorld, sim);
+			}
+			else if (display.DisplayType == ChipType.Toggle)
+			{
+				(bounds, inBounds, clicked) = DrawInteractable_Toggle(posWorld, scaleWorld, sim);
+			}
+			else if (display.DisplayType == ChipType.DisplayRGBTouch)
+			{
+				(bounds, inBounds, clicked) = DrawInteractable_RGBTouch(posWorld, scaleWorld, sim);
+			}
+
+			if (inBounds)
+			{
+				InteractionState.NotifyElementUnderMouse(display);
+			}
+
+			rootChip.IsSelected = clicked ? false : rootChip.IsSelected;
+
+			display.LastDrawBounds = bounds;
+			return bounds;
+		}
+
+		public static (Bounds2D bounds, bool inBounds, bool clicked) DrawInteractable_Button(Vector2 centre, float scale, SimChip chipSource)
+		{
+			Bounds2D bounds = Bounds2D.CreateFromCentreAndSize(centre, Vector2.one * scale);
+			bool inBounds = false;
+			bool pressed = false;
+
+			const float buttonSize = 0.875f;
+			Color col = ActiveTheme.StateDisconnectedCol;
+
+			if (chipSource != null)
+			{
+				inBounds = bounds.PointInBounds(InputHelper.MousePosWorld);
+				pressed = inBounds && InputHelper.IsMouseHeld(MouseButton.Left) && controller.CanInteractWithButton;
+				uint displayColIndex = chipSource.InternalState[0];
+
+				// Engine integration: press state lives in InternalState[0]; the netlist StateOut node
+				// drives the output pin (CE wrote the pin directly from the draw loop).
+				Simulator.SetButtonPressed(chipSource, pressed);
+				col = GetStateColour(pressed, displayColIndex);
+			}
+
+			Vector2 buttonDrawSize = Vector2.one * (scale * buttonSize);
+			Draw.Quad(centre, Vector2.one * scale, ActiveTheme.DevPinHandle);
+			Draw.Quad(centre, buttonDrawSize, col);
+
+			return (bounds, inBounds, pressed);
+		}
+
+		public static (Bounds2D bounds, bool inBounds, bool clicked) DrawInteractable_Toggle(Vector2 centre, float scale, SimChip chipSource)
+		{
+			Vector2 ratio = new Vector2(1f, 2.5f);
+			const float switchHorizontalDrawRatio = 0.875f;
+			Bounds2D bounds = Bounds2D.CreateFromCentreAndSize(centre, ratio * scale);
+
+			bool inBounds = false;
+			bool gettingClicked = false;
+
+			int switchHeadPos = 1;
+
+			if (chipSource != null)
+			{
+				inBounds = bounds.PointInBounds(InputHelper.MousePosWorld);
+				gettingClicked = inBounds && InputHelper.IsMouseDownThisFrame(MouseButton.Left) && controller.CanInteractWithButton;
+				bool currentState = (chipSource.InternalState[0] & 1u) == 1u;
+
+				// Engine integration: flip through the Simulator API so the netlist StateOut node re-evaluates
+				bool nextState = currentState;
+				if (gettingClicked)
+				{
+					Simulator.ToggleSimChipState(chipSource);
+					nextState = !currentState;
+					Project.ActiveProject.NotifyToggleStateChanged(chipSource);
+				}
+
+				switchHeadPos = nextState ? -1 : 1;
+			}
+
+			const float toggleSize = 1f;
+			Color col = ActiveTheme.StateDisconnectedCol;
+
+			Vector2 toggleDrawSize = ratio * (scale * toggleSize);
+			Vector2 switchDrawSize = switchHorizontalDrawRatio * scale * toggleSize * Vector2.one;
+			Vector2 innerSwitchDrawSize = switchDrawSize * 0.775f;
+
+			float verticalOffset = (toggleDrawSize.y / 2 - (switchDrawSize.y / switchHorizontalDrawRatio) / 2) * switchHeadPos;
+
+			Draw.Quad(centre, toggleDrawSize, col);
+			Draw.Quad(centre + Vector2.up * verticalOffset, switchDrawSize, ActiveTheme.BackgroundCol);
+			Draw.Quad(centre + Vector2.up * verticalOffset, innerSwitchDrawSize, ActiveTheme.DevPinHandleHighlighted);
+
+			return (bounds, inBounds, gettingClicked);
+		}
+
+		public static (Bounds2D bounds, bool inBounds, bool clicked) DrawInteractable_RGBTouch(Vector2 centre, float scale, SimChip chipSource)
+		{
+			Bounds2D bounds = Bounds2D.CreateFromCentreAndSize(centre, Vector2.one * scale);
+			bool pressed = false;
+			bool inBounds = false;
+			const int pixelsPerRow = 16;
+			const float borderFrac = 0.95f;
+			const float pixelSizeT = 0.925f;
+			// Draw background
+			Draw.Quad(centre, Vector2.one * scale, Color.black);
+			float size = scale * borderFrac;
+
+			bool useSim = chipSource != null;
+
+			Vector2 bottomLeft = centre - Vector2.one * size / 2;
+			float pixelSize = size / pixelsPerRow;
+			Vector2 pixelDrawSize = Vector2.one * (pixelSize * pixelSizeT);
+			Color col = ColHelper.MakeCol(0.1f);
+			uint? addr = null;
+
+			const int touchAddrIndex = 256 * 2 + 1;
+			const int touchedFlagIndex = 256 * 2 + 2;
+
+			for (int y = 0; y < 16; y++)
+			{
+				for (int x = 0; x < 16; x++)
+				{
+					int address = y * 16 + x;
+					if (useSim)
+					{
+						uint pixelState = chipSource.InternalState[address];
+						float red = Unpack4BitColChannel(pixelState);
+						float green = Unpack4BitColChannel(pixelState >> 4);
+						float blue = Unpack4BitColChannel(pixelState >> 8);
+						col = new Color(red, green, blue);
+					}
+					else
+					{
+						float shade = ((x + y) % 2 == 0) ? 0.16f : 0.1f;
+						col = ColHelper.MakeCol(shade);
+					}
+
+					Vector2 pixelCentre = bottomLeft + new Vector2(x + 0.5f, y + 0.5f) * pixelSize;
+					Draw.Quad(pixelCentre, pixelDrawSize, col);
+
+					if (useSim)
+					{
+						Bounds2D pixelBounds = Bounds2D.CreateFromCentreAndSize(pixelCentre, Vector2.one * pixelSize);
+						if (pixelBounds.PointInBounds(InputHelper.MousePosWorld))
+						{
+							inBounds = true;
+							bool mouseHeld = InputHelper.IsMouseHeld(MouseButton.Left) && controller.CanInteractWithButton;
+							if (mouseHeld)
+							{
+								pressed = true;
+								if (addr == null) addr = (uint)address;
+							}
+						}
+					}
+				}
+			}
+
+			if (useSim)
+			{
+				// Engine integration: touch state lives in InternalState tail words; the netlist RgbTouch
+				// node drives the TOUCH POS / TOUCHED output pins from them. Schedule the node so the
+				// outputs refresh this frame (external-dirty queue is thread-safe).
+				chipSource.InternalState[touchAddrIndex] = addr == null ? 0xFFFFu : addr.Value;
+				chipSource.InternalState[touchedFlagIndex] = pressed ? 1u : 0u;
+				Simulator.NotifyChipInternalStateChanged(chipSource);
+			}
+
+			return (bounds, inBounds, pressed);
+
+			float Unpack4BitColChannel(uint raw)
+			{
+				return (raw & 0b1111) / 15f;
+			}
 		}
 
 		public static Bounds2D DrawDisplay_LED(Vector2 centre, float scale, Color col)
@@ -1083,16 +1285,34 @@ namespace DLS.Graphics
 				pinCol = ActiveTheme.PinInvalidCol;
 			}
 
+			// Community-Edit port (moving pins): pin being dragged to an invalid (overlapping) spot is drawn red
+			if (CustomizationSceneDrawer.isDraggingPin && CustomizationSceneDrawer.selectedPin == pin && !CustomizationSceneDrawer.isPinPositionValid)
+			{
+				pinCol = Color.red;
+			}
+
 			Draw.Point(pinPos, PinRadius, pinCol);
 		}
 
 		static void DrawMultiBitPin(PinInstance pin)
 		{
 			Vector2 pinPos = pin.GetWorldPos();
-			Vector2 pinSelectionBoundsPos = pinPos + Vector2.right * ((pin.IsSourcePin ? 1 : -1) * 0.02f);
-			const float pinWidth = PinRadius * 2 * 0.95f;
+
+			// Community-Edit port (moving pins): pins on top/bottom faces render as horizontal bars
+			bool isHorizontal = pin.face == 0 || pin.face == 2;
+			float pinWidth = PinRadius * 2 * 0.95f;
 			float pinHeight = SubChipInstance.PinHeightFromBitCount(pin.bitCount);
-			Vector2 pinSize = new(pinWidth, pinHeight);
+			Vector2 pinSize = isHorizontal ? new Vector2(pinHeight, pinWidth) : new Vector2(pinWidth, pinHeight);
+
+			// Determine direction for selection offset (used for mouse interaction)
+			Vector2 offsetDir = Vector2.zero;
+			switch (pin.face)
+			{
+				case 1: offsetDir = Vector2.left; break;  // right face
+				case 3: offsetDir = Vector2.right; break; // left face
+			}
+
+			Vector2 pinSelectionBoundsPos = pinPos + offsetDir * 0.02f;
 
 			bool mouseOverPin = !InteractionState.MouseIsOverUI && InputHelper.MouseInsideBounds_World(pinSelectionBoundsPos, pinSize);
 
@@ -1104,6 +1324,12 @@ namespace DLS.Graphics
 			if (mouseOverPin && canInteract && controller.IsCreatingWire && !controller.CanCompleteWireConnection(pin))
 			{
 				pinCol = ActiveTheme.PinInvalidCol;
+			}
+
+			// Community-Edit port (moving pins): pin being dragged to an invalid (overlapping) spot is drawn red
+			if (CustomizationSceneDrawer.isDraggingPin && CustomizationSceneDrawer.selectedPin == pin && !CustomizationSceneDrawer.isPinPositionValid)
+			{
+				pinCol = Color.red;
 			}
 
 			Draw.Quad(pinPos, pinSize, pinCol);

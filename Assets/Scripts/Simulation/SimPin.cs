@@ -3,13 +3,14 @@ using System.Runtime.CompilerServices;
 
 namespace DLS.Simulation
 {
-	public class SimPin
-	{
-		public readonly int ID;
-		public readonly SimChip parentChip;
-		public readonly bool isInput;
-		public readonly byte BitCount;
-		public uint State;
+		public class SimPin
+		{
+			public readonly int ID;
+			public readonly SimChip parentChip;
+			public readonly bool isInput;
+			public readonly byte BitCount;
+			public uint State;
+			public uint StateHi; // bits 16-31 for wide pins (same 16+16 packing); unused (all-disconnected) for widths <= 16
 
 		public SimPin[] ConnectedTargetPins = Array.Empty<SimPin>();
 
@@ -35,6 +36,7 @@ namespace DLS.Simulation
 			latestSourceParentChipID = -1;
 
 			PinState.SetAllDisconnected(ref State);
+			PinState.SetAllDisconnectedHi(ref StateHi);
 		}
 
 		public bool FirstBitHigh
@@ -60,12 +62,14 @@ namespace DLS.Simulation
 		{
 			SimPin[] targets = ConnectedTargetPins;
 			uint s = State;
+			uint sHi = StateHi;
 			int srcId = ID;
 			int srcParentId = parentChip.ID;
 			for (int i = 0; i < targets.Length; i++)
 			{
 				SimPin t = targets[i];
 				t.State = s;
+				t.StateHi = sHi;
 				t.latestSourceID = srcId;
 				t.latestSourceParentChipID = srcParentId;
 			}
@@ -79,6 +83,7 @@ namespace DLS.Simulation
 			if (numInputConnections <= 1)
 			{
 				State = source.State;
+				StateHi = source.StateHi;
 				latestSourceID = source.ID;
 				latestSourceParentChipID = source.parentChip.ID;
 				if (isInput) parentChip.numInputsReady++;
@@ -108,11 +113,25 @@ namespace DLS.Simulation
 				uint stateNew = bitsNew | (AND & 0xFFFF0000u);
 				set = stateNew != State;
 				State = stateNew;
+
+				// Wide bits 16-31 (same merge semantics as the low word)
+				uint srcHi = source.StateHi;
+				uint curHi = StateHi;
+				uint orHi = srcHi | curHi;
+				uint andHi = srcHi & curHi;
+				uint bitsNewHi = (Simulator.RandomBool() ? orHi : andHi) & 0xFFFFu;
+
+				uint maskHi = orHi >> 16;
+				bitsNewHi = (bitsNewHi & ~maskHi) | (orHi & maskHi & 0xFFFFu);
+
+				StateHi = bitsNewHi | (andHi & 0xFFFF0000u);
+				set |= StateHi != curHi;
 			}
 			else
 			{
 				// First input source this frame, so accept it.
 				State = source.State;
+				StateHi = source.StateHi;
 				set = true;
 			}
 

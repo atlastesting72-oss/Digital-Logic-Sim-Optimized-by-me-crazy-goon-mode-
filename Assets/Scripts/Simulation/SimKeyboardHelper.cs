@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Seb.Helpers;
@@ -7,19 +8,31 @@ namespace DLS.Simulation
 {
 	public static class SimKeyboardHelper
 	{
-		public static readonly KeyCode[] ValidInputKeys =
+		// Canonical key list lives in InputHelper (letters, digits, symbols, keypad, controls,
+		// F-keys, mouse, "no key", scroll pseudo-keys). Community-Edit port.
+		public static readonly KeyCode[] ValidInputKeys = InputHelper.ValidInputKeys;
+
+		static readonly Dictionary<KeyCode, int> keyCodeToBit = BuildKeyCodeBitLookup();
+
+		static Dictionary<KeyCode, int> BuildKeyCodeBitLookup()
 		{
-			KeyCode.A, KeyCode.B, KeyCode.C, KeyCode.D, KeyCode.E, KeyCode.F, KeyCode.G,
-			KeyCode.H, KeyCode.I, KeyCode.J, KeyCode.K, KeyCode.L, KeyCode.M, KeyCode.N,
-			KeyCode.O, KeyCode.P, KeyCode.Q, KeyCode.R, KeyCode.S, KeyCode.T, KeyCode.U,
-			KeyCode.V, KeyCode.W, KeyCode.X, KeyCode.Y, KeyCode.Z,
+			Dictionary<KeyCode, int> map = new Dictionary<KeyCode, int>();
+			for (int i = 0; i < ValidInputKeys.Length; i++)
+			{
+				if (!map.ContainsKey(ValidInputKeys[i])) map[ValidInputKeys[i]] = i;
+			}
+			return map;
+		}
 
-			KeyCode.Alpha0, KeyCode.Alpha1, KeyCode.Alpha2, KeyCode.Alpha3, KeyCode.Alpha4,
-			KeyCode.Alpha5, KeyCode.Alpha6, KeyCode.Alpha7, KeyCode.Alpha8, KeyCode.Alpha9
-		};
-
-		// Lock-free bitmask for single-KEY chips: bits 0..25 = 'A'..'Z', bits 26..35 = '0'..'9'
+		// Lock-free 2-word bitmask for KEY chips: bit n = ValidInputKeys[n] held (lo = bits 0-63, hi = 64+).
+		// The KeyCode.None bit is set when NO key is held -> binding "No Key" outputs "no keys pressed".
 		static long heldKeyMask;
+		static long heldKeyMaskHi;
+		static bool hasAnyInput;
+
+		// "Special keys" mode: when active, modifier keys (ctrl/alt/shift) and scroll register as key-chip
+		// inputs. Toggled in-game with RightAlt + F12.
+		static volatile bool specialKeysMode;
 
 		// Lock-free monotonic ring buffer for KEYBOARD (ASCII FIFO) chips.
 		// Each KEYBOARD chip tracks its own cursor against globalAsciiSeq so multiple chips don't steal keys.
@@ -39,6 +52,16 @@ namespace DLS.Simulation
 			[MethodImpl(MethodImplOptions.AggressiveInlining)]
 			get => (ulong)Volatile.Read(ref heldKeyMask);
 		}
+
+		// High word of the key mask (bits 64+ of ValidInputKeys: F-keys, mouse, scroll, etc.)
+		public static ulong CurrentMaskHi
+		{
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			get => (ulong)Volatile.Read(ref heldKeyMaskHi);
+		}
+
+		// Whether "special keys mode" (modifiers + scroll as key inputs) is currently active
+		public static bool SpecialKeysMode => specialKeysMode;
 
 		public static int AsciiSequence
 		{
@@ -65,23 +88,66 @@ namespace DLS.Simulation
 		// Call from Main Thread
 		public static void RefreshInputState(bool captureAsciiQueue = true)
 		{
-			ulong mask = 0;
-			bool noCmdMod = !InputHelper.CtrlIsHeld && !InputHelper.AltIsHeld;
+			// Toggle "special keys mode" with RightAlt + F12 (checked every frame so the
+			// toggle works even while modifier keys are held)
+			if (InputHelper.IsKeyDownThisFrame(KeyCode.F12) && InputHelper.IsKeyHeld(KeyCode.RightAlt))
+			{
+				specialKeysMode = !specialKeysMode;
+			}
 
-			if (InputHelper.AnyKeyOrMouseHeldThisFrame && noCmdMod && !InputHelper.ShiftIsHeld)
+			bool modBlocked = !specialKeysMode && (InputHelper.CtrlIsHeld || InputHelper.AltIsHeld || InputHelper.ShiftIsHeld);
+			float scrollInput = InputHelper.MouseScrollDelta.y;
+			ulong mask = 0;
+			ulong maskHi = 0;
+			bool any = false;
+
+			if (!modBlocked)
 			{
 				for (int i = 0; i < ValidInputKeys.Length; i++)
 				{
-					if (InputHelper.IsKeyHeld(ValidInputKeys[i]))
+					KeyCode key = ValidInputKeys[i];
+					bool held;
+					if (key == KeyCode.None)
 					{
-						mask |= 1UL << i;
+						continue; // None bit handled below
+					}
+					if ((int)key == InputHelper.KeyCodeScrollDown || (int)key == InputHelper.KeyCodeScrollUp)
+					{
+						if (!specialKeysMode) continue; // scroll only registers in special-keys mode
+						if (key == (KeyCode)InputHelper.KeyCodeScrollDown) held = scrollInput < 0f;
+						else held = scrollInput > 0f;
+					}
+					else if (IsModifierKey(key))
+					{
+						if (!specialKeysMode) continue; // modifiers only register in special-keys mode
+						held = InputHelper.IsKeyHeld(key);
+					}
+					else
+					{
+						held = InputHelper.IsKeyHeld(key);
+					}
+
+					if (held)
+					{
+						any = true;
+						if (i < 64) mask |= 1UL << i;
+						else maskHi |= 1UL << (i - 64);
 					}
 				}
 			}
 
-			Volatile.Write(ref heldKeyMask, (long)mask);
+			hasAnyInput = any;
+			// "No key pressed" bit: set when nothing is held
+			if (!any && keyCodeToBit.TryGetValue(KeyCode.None, out int noneBit))
+			{
+				if (noneBit < 64) mask |= 1UL << noneBit;
+				else maskHi |= 1UL << (noneBit - 64);
+			}
 
-			if (captureAsciiQueue && noCmdMod)
+			Volatile.Write(ref heldKeyMask, (long)mask);
+			Volatile.Write(ref heldKeyMaskHi, (long)maskHi);
+
+			if (captureAsciiQueue && !modBlocked)
 			{
 				string typed = InputHelper.InputStringThisFrame;
 				bool sawNewline = false;
@@ -212,27 +278,26 @@ namespace DLS.Simulation
 		}
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		public static bool KeyIsHeldFast(ulong mask, char key)
+		// Bit index of a key within the mask (or -1)
+		public static int KeyCodeToBitIndex(uint keyCode) => keyCodeToBit.TryGetValue((KeyCode)keyCode, out int bit) ? bit : -1;
+
+		// Is the bound key currently held? keyCode = ValidInputKeys index value (Unity KeyCode), or
+		// a scroll pseudo-key. Binding KeyCode.None = "no keys pressed" output.
+		// Call from Sim Thread (completely lock-free)
+		public static bool KeyIsHeldFast(ulong maskLo, ulong maskHi, uint keyCode)
 		{
-			if (mask == 0) return false;
-			int bit = CharToBitIndex(key);
-			return bit >= 0 && (mask & (1UL << bit)) != 0;
+			int bit = KeyCodeToBitIndex(keyCode);
+			if (bit < 0) return false;
+			if (bit < 64) return (maskLo & (1UL << bit)) != 0;
+			return (maskHi & (1UL << (bit - 64))) != 0;
 		}
 
-		// Call from Sim Thread (completely lock-free)
-		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		public static bool KeyIsHeld(char key) => KeyIsHeldFast(CurrentMask, key);
-
-		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		static int CharToBitIndex(char key)
+		static bool IsModifierKey(KeyCode key)
 		{
-			uint upperOffset = (uint)(key - 'A');
-			if (upperOffset < 26u) return (int)upperOffset;
-			uint digitOffset = (uint)(key - '0');
-			if (digitOffset < 10u) return 26 + (int)digitOffset;
-			uint lowerOffset = (uint)(key - 'a');
-			if (lowerOffset < 26u) return (int)lowerOffset;
-			return -1;
+			return key is KeyCode.LeftControl or KeyCode.RightControl
+				or KeyCode.LeftShift or KeyCode.RightShift
+				or KeyCode.LeftAlt or KeyCode.RightAlt
+				or KeyCode.LeftMeta or KeyCode.RightMeta;
 		}
 	}
 }

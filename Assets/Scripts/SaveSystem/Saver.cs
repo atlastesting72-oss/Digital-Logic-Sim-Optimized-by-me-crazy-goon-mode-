@@ -8,6 +8,11 @@ namespace DLS.SaveSystem
 {
 	public static class Saver
 	{
+		public static void SaveShortcutSettings(ShortcutSettings shortcutSettings) // Community-Edit port
+		{
+			Serializer.SerializeToFile(shortcutSettings, SavePaths.ShortcutSettingsPath);
+		}
+
 		public static void SaveAppSettings(AppSettings settings)
 		{
 			Serializer.SerializeToFile(settings, SavePaths.AppSettingsPath);

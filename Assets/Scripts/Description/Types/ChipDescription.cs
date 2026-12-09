@@ -22,6 +22,10 @@ namespace DLS.Description
 		public WireDescription[] Wires;
 		public DisplayDescription[] Displays;
 
+		// Community-Edit port (moving pins): true when the interface pins have a custom layout
+		// (pins moved off their default left/right edges). False in older saves.
+		public bool HasCustomLayout = false;
+
 		// ---- Convenience Functions ----
 		public bool HasDisplay() => Displays != null && Displays.Length > 0;
 		public bool NameMatch(string otherName) => NameMatch(Name, otherName);

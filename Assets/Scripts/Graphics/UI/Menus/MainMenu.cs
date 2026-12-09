@@ -74,6 +74,7 @@ namespace DLS.Graphics
 
 		static readonly string authorString = "Created by: Sebastian Lague";
 		static readonly string versionString = $"Version: {Main.DLSVersion} ({Main.LastUpdatedString}) [Optimized]";
+		static readonly string moddedString = $"ComEdit Version : {Main.DLSVersion_ModdedID} ({Main.LastUpdatedModdedString})"; // Community-Edit port
 		static string SelectedProjectName => allProjectDescriptions[selectedProjectIndex].ProjectName;
 
 		static string FormatButtonString(string s) => capitalize ? s.ToUpper() : s;
@@ -112,7 +113,10 @@ namespace DLS.Graphics
 				case MenuScreen.About:
 					DrawAboutScreen();
 					break;
-			}
+				case MenuScreen.Controls: // Community-Edit port
+					DrawControlsScreen();
+					break;
+				}
 
 			switch (activePopup)
 			{
@@ -265,7 +269,7 @@ namespace DLS.Graphics
 			}
 		}
 
-		static void BackToMain()
+		public static void BackToMain() // made public for ControlsScreen (Community-Edit port)
 		{
 			UI.GetInputFieldState(ID_ProjectNameInput).ClearText();
 			activeMenuScreen = MenuScreen.Main;
@@ -351,6 +355,25 @@ namespace DLS.Graphics
 			{
 				Main.SaveAndApplyAppSettings(EditedAppSettings);
 			}
+
+			// Community-Edit port: controls (rebindable shortcuts) screen
+			Vector2 controlButtonPos = UI.PrevBounds.BottomLeft + Vector2.down * DrawSettings.VerticalButtonSpacing + Vector2.right * UI.PrevBounds.Width * 0.5f;
+			bool controlButtonClicked = UI.Button("CONTROLS", theme.MainMenuButtonTheme, controlButtonPos, anchor: Anchor.CentreTop, size: new(UI.PrevBounds.Width * 0.33f, 0f));
+			if (controlButtonClicked)
+			{
+				activeMenuScreen = MenuScreen.Controls;
+				OnControlsScreenOpen();
+			}
+		}
+
+		static void DrawControlsScreen()
+		{
+			ControlsScreen.DrawControlsScreen(); // Community-Edit port
+		}
+
+		static void OnControlsScreenOpen()
+		{
+			ControlsScreen.OpenControlsScreen(); // Community-Edit port
 		}
 
 		static void DrawNamePopup()
@@ -478,8 +501,11 @@ namespace DLS.Graphics
 
 			Vector2 versionPos = UI.PrevBounds.CentreLeft + Vector2.right * pad;
 			Vector2 datePos = UI.PrevBounds.CentreRight + Vector2.left * pad;
+			Vector2 moddedPos = UI.PrevBounds.Centre;
+			Color modColor = new(0.98f, 0.76f, 0.26f);
 			UI.DrawText(authorString, theme.FontRegular, theme.FontSizeRegular, versionPos, Anchor.TextCentreLeft, col);
 			UI.DrawText(versionString, theme.FontRegular, theme.FontSizeRegular, datePos, Anchor.TextCentreRight, col);
+			UI.DrawText(moddedString, theme.FontRegular, theme.FontSizeRegular, moddedPos, Anchor.TextCentre, modColor); // Community-Edit port
 		}
 
 		static string ResolutionToString(Vector2Int r) => $"{r.x} x {r.y}";
@@ -494,7 +520,8 @@ namespace DLS.Graphics
 			Main,
 			LoadProject,
 			Settings,
-			About
+			About,
+			Controls // Community-Edit port
 		}
 
 		enum PopupKind

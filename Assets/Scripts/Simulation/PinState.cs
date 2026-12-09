@@ -70,5 +70,34 @@ namespace DLS.Simulation
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static void SetAllDisconnected(ref uint state) => state = AllDisconnected;
+
+		// ---- Wide (32-bit) pin support ----
+		// Pins wider than 16 bits store bits 16-31 in a second packed word (same 16+16 layout).
+		public const uint AllDisconnectedHi = 0xFFFF0000u;
+
+		// Combine the low words of both packed halves into a single 32-bit value (tri flags discarded)
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static uint GetCombinedBitStates(uint stateLo, uint stateHi) =>
+			(stateLo & 0xFFFFu) | ((stateHi & 0xFFFFu) << 16);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static void SetAllDisconnectedHi(ref uint stateHi) => stateHi = AllDisconnectedHi;
+
+		// Toggle a wide bit (bitIndex 16-31) of a player-input state word (clears tri flags like Toggle)
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static void ToggleHi(ref uint stateHi, int bitIndex)
+		{
+			stateHi = (stateHi & 0xFFFFu) ^ (1u << (bitIndex - 16));
+		}
+
+		// Tri-state value (0 = LOW, 1 = HIGH, 2 = DISCONNECTED) of a wide bit from the hi word
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static ushort GetBitTristatedValueHi(uint stateHi, int bitIndex)
+		{
+			int idx = bitIndex - 16;
+			uint bitState = (stateHi >> idx) & 1u;
+			uint tri = (stateHi >> (idx + 16)) & 1u;
+			return (ushort)(bitState | (tri << 1));
+		}
 	}
 }

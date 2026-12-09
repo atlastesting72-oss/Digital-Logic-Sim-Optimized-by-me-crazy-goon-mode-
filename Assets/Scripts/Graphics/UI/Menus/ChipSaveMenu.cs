@@ -118,7 +118,35 @@ namespace DLS.Graphics
 		static SubChipInstance CreateCustomizationState()
 		{
 			ChipDescription desc = DescriptionCreator.CreateChipDescription(Project.ActiveProject.ViewedChip);
+			DevChipInstance viewedChip = Project.ActiveProject.ViewedChip;
+			desc.HasCustomLayout = viewedChip.HasCustomLayout; // Community-Edit port (moving pins)
+
+			// Restore custom pin layout from the last saved description so existing layouts can be edited
+			if (desc.HasCustomLayout && viewedChip.LastSavedDescription != null)
+			{
+				ChipDescription savedDesc = viewedChip.LastSavedDescription;
+				RestorePinLayout(desc.InputPins, savedDesc.InputPins);
+				RestorePinLayout(desc.OutputPins, savedDesc.OutputPins);
+			}
+
 			return CreatePreviewSubChipInstance(desc);
+		}
+
+		static void RestorePinLayout(PinDescription[] pins, PinDescription[] savedPins) // Community-Edit port (moving pins)
+		{
+			if (pins == null || savedPins == null) return;
+			for (int i = 0; i < pins.Length; i++)
+			{
+				for (int j = 0; j < savedPins.Length; j++)
+				{
+					if (savedPins[j].ID == pins[i].ID)
+					{
+						pins[i].face = savedPins[j].face;
+						pins[i].LocalOffset = savedPins[j].LocalOffset;
+						break;
+					}
+				}
+			}
 		}
 
 		static void OpenCustomizationMenu()

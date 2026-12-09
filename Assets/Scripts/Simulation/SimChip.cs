@@ -203,6 +203,38 @@ namespace DLS.Simulation
 				InternalState = new uint[wordCount + 1];
 				RandomizePackedRam(InternalState);
 			}
+			else if (ChipType is ChipType.Button or ChipType.Toggle or ChipType.Const_8Bit)
+			{
+				// Single-word persistent state (button colour index / toggle default / constant value)
+				InternalState = new uint[1];
+				if (internalState is { Length: > 0 }) InternalState[0] = internalState[0];
+			}
+			else if (ChipType == ChipType.EEPROM_256x16)
+			{
+				// 256 x 16-bit words + 1 clock edge word; contents persist through saves
+				InternalState = new uint[257];
+				if (internalState is { Length: > 0 })
+				{
+					Array.Copy(internalState, InternalState, Math.Min(internalState.Length, 257));
+				}
+			}
+			else if (ChipType == ChipType.DisplayRGBTouch)
+			{
+				// front buffer + back buffer + clock edge + touch address + touched flag
+				InternalState = new uint[256 * 2 + 3];
+				if (internalState is { Length: > 0 })
+				{
+					Array.Copy(internalState, InternalState, Math.Min(internalState.Length, 256 * 2 + 3));
+				}
+			}
+			else if (ChipType == ChipType.SPS)
+			{
+				InternalState = new uint[2]; // [0] = last SPS, [1] = last SPCT (for debug inspector)
+			}
+			else if (ChipType == ChipType.RTC)
+			{
+				InternalState = new uint[1]; // last emitted unix time (debug inspector)
+			}
 			else if (ChipTypeHelper.IsByteRomType(ChipType))
 			{
 				int wordCount = ChipTypeHelper.GetByteRomSize(ChipType) >> 2;

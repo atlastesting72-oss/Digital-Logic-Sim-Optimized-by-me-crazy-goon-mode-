@@ -19,9 +19,14 @@ namespace DLS.Graphics
 			RomEdit,
 			RamEdit,
 			PulseEdit,
+		ConstantEdit, // Community-Edit port: CONSTANT-8 value editor
 			UnsavedChanges,
 			Search,
-			ChipLabelPopup
+			ChipLabelPopup,
+			ChipStats, // Community-Edit port: stats menus
+			CollectionStats,
+			ProjectStats,
+			SpecialChipMaker // Community-Edit port: special chip maker menu
 		}
 
 		static MenuType activeMenuOld;
@@ -70,6 +75,11 @@ namespace DLS.Graphics
 			else if (menuToDraw == MenuType.Search) SearchPopup.DrawMenu();
 			else if (menuToDraw == MenuType.ChipLabelPopup) ChipLabelMenu.DrawMenu();
 			else if (menuToDraw == MenuType.PulseEdit) PulseEditMenu.DrawMenu();
+			else if (menuToDraw == MenuType.ConstantEdit) ConstantEditMenu.DrawMenu(); // Community-Edit port
+			else if (menuToDraw == MenuType.ChipStats) ChipStatsMenu.DrawMenu(); // Community-Edit port: stats menus
+			else if (menuToDraw == MenuType.CollectionStats) CollectionStatsMenu.DrawMenu();
+			else if (menuToDraw == MenuType.ProjectStats) ProjectStatsMenu.DrawMenu();
+			else if (menuToDraw == MenuType.SpecialChipMaker) SpecialChipMakerMenu.DrawMenu(); // Community-Edit port
 			else
 			{
 				bool showSimPausedBanner = project.simPaused;
@@ -101,6 +111,11 @@ namespace DLS.Graphics
 				else if (ActiveMenu == MenuType.Search) SearchPopup.OnMenuOpened();
 				else if (ActiveMenu == MenuType.ChipLabelPopup) ChipLabelMenu.OnMenuOpened();
 				else if (ActiveMenu == MenuType.PulseEdit) PulseEditMenu.OnMenuOpened();
+				else if (ActiveMenu == MenuType.ConstantEdit) ConstantEditMenu.OnMenuOpened(); // Community-Edit port
+				else if (ActiveMenu == MenuType.ChipStats) ChipStatsMenu.OnMenuOpened(); // Community-Edit port: stats menus
+				else if (ActiveMenu == MenuType.CollectionStats) CollectionStatsMenu.OnMenuOpened();
+				else if (ActiveMenu == MenuType.ProjectStats) ProjectStatsMenu.OnMenuOpened();
+				else if (ActiveMenu == MenuType.SpecialChipMaker) SpecialChipMakerMenu.OnMenuOpened(); // Community-Edit port
 
 				if (InInputBlockingMenu() && Project.ActiveProject != null && Project.ActiveProject.controller != null)
 				{

@@ -14,7 +14,11 @@ namespace DLS.Game
 		public static readonly Version DLSVersion = new(2, 1, 6);
 		public static readonly Version DLSVersion_EarliestCompatible = new(2, 0, 0);
 		public const string LastUpdatedString = "5 May 2025";
+		// Community-Edit port: mod version identity shown on the main menu
+		public static readonly Version DLSVersion_ModdedID = new(1, 2, 1);
+		public const string LastUpdatedModdedString = "7 February 2026";
 		public static AppSettings ActiveAppSettings;
+		public static ShortcutSettings ActiveShortcutSettings; // Community-Edit port
 
 		public static Project ActiveProject { get; private set; }
 
@@ -25,6 +29,7 @@ namespace DLS.Game
 		{
 			SavePaths.EnsureDirectoryExists(SavePaths.ProjectsPath);
 			SaveAndApplyAppSettings(Loader.LoadAppSettings());
+			SaveAndApplyShortcutSettings(Loader.LoadShortcutSettings()); // Community-Edit port
 			Main.audioState = audioState;
 		}
 
@@ -44,6 +49,14 @@ namespace DLS.Game
 			HandleGlobalInput();
 		}
 
+
+		// Community-Edit port: persist + apply rebindable shortcut settings
+		public static void SaveAndApplyShortcutSettings(ShortcutSettings shortcutSettings)
+		{
+			ActiveShortcutSettings = shortcutSettings;
+			Saver.SaveShortcutSettings(shortcutSettings);
+			KeyboardShortcuts.LoadShortcutSettings(shortcutSettings);
+		}
 
 		public static void SaveAndApplyAppSettings(AppSettings newSettings)
 		{
@@ -84,6 +97,8 @@ namespace DLS.Game
 				DLSVersion_LastSaved = DLSVersion.ToString(),
 				DLSVersion_EarliestCompatible = DLSVersion_EarliestCompatible.ToString(),
 				CreationTime = DateTime.Now,
+				StepsRanSinceCreated = 0, // Community-Edit port: project stats
+				TimeSpentSinceCreated = new CustomStopwatch(),
 				Prefs_ChipPinNamesDisplayMode = PreferencesMenu.DisplayMode_OnHover,
 				Prefs_MainPinNamesDisplayMode = PreferencesMenu.DisplayMode_OnHover,
 				Prefs_SimTargetStepsPerSecond = 1000,

@@ -17,11 +17,14 @@ namespace DLS.Game
 		// Pin may be attached to a chip or a devPin as its parent
 		public readonly IMoveable parent;
 		public uint State; // sim state
+		public uint StateHi; // sim state bits 16-31 (wide pins only; same 16+16 packing as State)
 		public uint PlayerInputState; // dev input pins only
+		public uint PlayerInputStateHi; // dev input wide bits 16-31 only
 		public PinColour Colour;
 		bool faceRight;
 		public float LocalPosY;
 		public string Name;
+		public int face; // Community-Edit port (moving pins): 0 = top, 1 = right, 2 = bottom, 3 = left
 
 
 		public PinInstance(PinDescription desc, PinAddress address, IMoveable parent, bool isSourcePin)
@@ -35,10 +38,16 @@ namespace DLS.Game
 
 			IsBusPin = parent is SubChipInstance subchip && subchip.IsBus;
 			faceRight = isSourcePin;
+			face = faceRight ? 1 : 3; // default layout: outputs on the right, inputs on the left
+			LocalPosY = desc.LocalOffset; // Community-Edit port (moving pins): restore saved edge offset
 			PinState.SetAllDisconnected(ref State);
+			PinState.SetAllDisconnectedHi(ref StateHi);
 		}
 
 		public Vector2 ForwardDir => faceRight ? Vector2.right : Vector2.left;
+
+		// Community-Edit port: direction the pin points based on which face it is on
+		public Vector2 FacingDir => face == 1 ? Vector2.right : face == 3 ? Vector2.left : face == 2 ? Vector2.down : Vector2.up;
 
 
 		public Vector2 GetWorldPos()
@@ -51,9 +60,19 @@ namespace DLS.Game
 				{
 					Vector2 chipSize = subchip.Size;
 					Vector2 chipPos = subchip.Position;
+					float inset = DrawSettings.SubChipPinInset;
+					float edgeOffset = chipSize.x / 2 + DrawSettings.ChipOutlineWidth / 2 - inset;
+					float edgeOffsetY = chipSize.y / 2 + DrawSettings.ChipOutlineWidth / 2 - inset;
 
-					float xLocal = (chipSize.x / 2 + DrawSettings.ChipOutlineWidth / 2 - DrawSettings.SubChipPinInset) * (faceRight ? 1 : -1);
-					return chipPos + new Vector2(xLocal, LocalPosY);
+					// Community-Edit port (moving pins): pin can sit on any face
+					return face switch
+					{
+						0 => chipPos + new Vector2(LocalPosY, edgeOffsetY),              // top
+						1 => chipPos + new Vector2(edgeOffset, LocalPosY),               // right
+						2 => chipPos + new Vector2(LocalPosY, -edgeOffsetY),             // bottom
+						3 => chipPos + new Vector2(-edgeOffset, LocalPosY),              // left
+						_ => throw new Exception("Invalid pin face: " + face)
+					};
 				}
 				default:
 					throw new Exception("Parent type not supported");
@@ -70,8 +89,17 @@ namespace DLS.Game
 
 		public Color GetStateCol(int bitIndex, bool hover = false, bool canUsePlayerState = true)
 		{
-			uint pinState = (IsSourcePin && canUsePlayerState) ? PlayerInputState : State; // dev input pin uses player state (so it updates even when sim is paused)
-			uint state = PinState.GetBitTristatedValue(pinState, bitIndex);
+			ushort state;
+			if (bitIndex >= 16)
+			{
+				uint pinStateHi = (IsSourcePin && canUsePlayerState) ? PlayerInputStateHi : StateHi;
+				state = PinState.GetBitTristatedValueHi(pinStateHi, bitIndex);
+			}
+			else
+			{
+				uint pinState = (IsSourcePin && canUsePlayerState) ? PlayerInputState : State; // dev input pin uses player state (so it updates even when sim is paused)
+				state = PinState.GetBitTristatedValue(pinState, bitIndex);
+			}
 
 			if (state == PinState.LogicDisconnected) return DrawSettings.ActiveTheme.StateDisconnectedCol;
 			return DrawSettings.GetStateColour(state == PinState.LogicHigh, (uint)Colour, hover);

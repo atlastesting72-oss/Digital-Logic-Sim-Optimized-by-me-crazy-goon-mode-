@@ -70,6 +70,22 @@ namespace DLS.Description
 			arr[(int)ChipType.BusTerminus_1Bit] = "BUS-TERMINUS-1";
 			arr[(int)ChipType.BusTerminus_4Bit] = "BUS-TERMINUS-4";
 			arr[(int)ChipType.BusTerminus_8Bit] = "BUS-TERMINUS-8";
+			// ---- Variable-width pins / split / merge / bus (instance names come from the chip description) ----
+			arr[(int)ChipType.In_VarBit] = "IN";
+			arr[(int)ChipType.Out_VarBit] = "OUT";
+			arr[(int)ChipType.Split_Var] = "SPLIT";
+			arr[(int)ChipType.Merge_Var] = "MERGE";
+			arr[(int)ChipType.Bus_VarBit] = "BUS";
+			arr[(int)ChipType.BusTerminus_VarBit] = "BUS-TERMINUS";
+			// ---- Community-Edit input / memory / instrumentation chips ----
+			arr[(int)ChipType.Button] = "BUTTON";
+			arr[(int)ChipType.Toggle] = "DIP SWITCH";
+			arr[(int)ChipType.Const_8Bit] = "CONSTANT";
+			arr[(int)ChipType.EEPROM_256x16] = $"EEPROM 256{mulSymbol}16";
+			arr[(int)ChipType.Detector] = "DETECTOR";
+			arr[(int)ChipType.SPS] = "SPS";
+			arr[(int)ChipType.RTC] = "RTC";
+			arr[(int)ChipType.DisplayRGBTouch] = "RGB TOUCH 64×64";
 			return arr;
 		}
 
@@ -88,12 +104,15 @@ namespace DLS.Description
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static bool IsBusType(ChipType type) => IsBusOriginType(type) || IsBusTerminusType(type);
+		// Community-Edit port: chip types drawn as clickable displays
+		public static bool IsClickableDisplayType(ChipType type) => type is ChipType.Button or ChipType.Toggle or ChipType.DisplayRGBTouch;
+
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		public static bool IsBusOriginType(ChipType type) => type is ChipType.Bus_1Bit or ChipType.Bus_4Bit or ChipType.Bus_8Bit;
+		public static bool IsBusOriginType(ChipType type) => type is ChipType.Bus_1Bit or ChipType.Bus_4Bit or ChipType.Bus_8Bit or ChipType.Bus_VarBit;
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		public static bool IsBusTerminusType(ChipType type) => type is ChipType.BusTerminus_1Bit or ChipType.BusTerminus_4Bit or ChipType.BusTerminus_8Bit;
+		public static bool IsBusTerminusType(ChipType type) => type is ChipType.BusTerminus_1Bit or ChipType.BusTerminus_4Bit or ChipType.BusTerminus_8Bit or ChipType.BusTerminus_VarBit;
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static bool IsRomType(ChipType type) => type is ChipType.Rom_256x16 or ChipType.Rom_4Kx8 or ChipType.Rom_64Kx8;
@@ -143,6 +162,7 @@ namespace DLS.Description
 				ChipType.Bus_1Bit => ChipType.BusTerminus_1Bit,
 				ChipType.Bus_4Bit => ChipType.BusTerminus_4Bit,
 				ChipType.Bus_8Bit => ChipType.BusTerminus_8Bit,
+				ChipType.Bus_VarBit => ChipType.BusTerminus_VarBit,
 				_ => throw new Exception("No corresponding bus terminus found for type: " + type)
 			};
 		}
@@ -156,7 +176,7 @@ namespace DLS.Description
 					PinBitCount.Bit1 => ChipType.In_1Bit,
 					PinBitCount.Bit4 => ChipType.In_4Bit,
 					PinBitCount.Bit8 => ChipType.In_8Bit,
-					_ => throw new Exception("No input pin type found for bitcount: " + numBits)
+					_ => ChipType.In_VarBit
 				};
 			}
 
@@ -165,7 +185,7 @@ namespace DLS.Description
 				PinBitCount.Bit1 => ChipType.Out_1Bit,
 				PinBitCount.Bit4 => ChipType.Out_4Bit,
 				PinBitCount.Bit8 => ChipType.Out_8Bit,
-				_ => throw new Exception("No output pin type found for bitcount: " + numBits)
+				_ => ChipType.Out_VarBit
 			};
 		}
 
@@ -179,8 +199,23 @@ namespace DLS.Description
 				ChipType.Out_4Bit => (false, true, PinBitCount.Bit4),
 				ChipType.In_8Bit => (true, false, PinBitCount.Bit8),
 				ChipType.Out_8Bit => (false, true, PinBitCount.Bit8),
+				// Variable-width: exact width is carried by the chip's pin description
+				ChipType.In_VarBit => (true, false, PinBitCount.Bit1),
+				ChipType.Out_VarBit => (false, true, PinBitCount.Bit1),
 				_ => (false, false, PinBitCount.Bit1)
 			};
 		}
+
+		// ---- Variable-width instance names (stored in the chip description; distinct per width) ----
+
+		public static string VarPinName(bool isInput, int width) => $"{(isInput ? "IN" : "OUT")}-{width}";
+
+		public static string VarSplitName(int big, int small) => $"{big}-{small}BIT";
+
+		public static string VarMergeName(int small, int big) => $"{small}-{big}BIT";
+
+		public static string VarBusName(int width) => $"BUS-{width}";
+
+		public static string VarBusTerminusName(int width) => $"BUS-TERMINUS-{width}";
 	}
 }

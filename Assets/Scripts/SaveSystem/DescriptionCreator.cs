@@ -83,7 +83,8 @@ namespace DLS.SaveSystem
 				OutputPins = outputPins,
 				Wires = wires,
 				Displays = displays,
-				ChipType = ChipType.Custom
+				ChipType = ChipType.Custom,
+				HasCustomLayout = hasSavedDesc && descOld.HasCustomLayout // Community-Edit port (moving pins); customize-menu confirm sets it true
 			};
 		}
 
@@ -156,6 +157,11 @@ namespace DLS.SaveSystem
 				ChipType.Key => new uint[] { 'K' }, // Key binding
 				ChipType.Pulse => new uint[] { 50, 0, 0 }, // Pulse width, ticks remaining, input state old
 				ChipType.DisplayLED => new uint[] { 0 }, // LED colour
+				ChipType.Button => new uint[] { 0 }, // Button colour index
+				ChipType.Toggle => new uint[] { 0 }, // Toggle default state
+				ChipType.Const_8Bit => new uint[] { 0 }, // Constant output value
+				ChipType.EEPROM_256x16 => new uint[257], // EEPROM contents (256 x 16-bit) + clock edge state
+				ChipType.DisplayRGBTouch => new uint[515], // touch display: front+back buffers + clock + touch addr + touched
 				_ => ChipTypeHelper.IsBusType(type) ? new uint[2] : null
 			};
 		}
@@ -219,7 +225,9 @@ namespace DLS.SaveSystem
 				devPin.Position,
 				devPin.Pin.bitCount,
 				devPin.IsInputPin ? devPin.Pin.Colour : default,
-				devPin.pinValueDisplayMode
+				devPin.pinValueDisplayMode,
+				devPin.Pin.LocalPosY, // Community-Edit port (moving pins): offset along the pin's edge
+				devPin.Pin.face       // Community-Edit port (moving pins): 0 = top, 1 = right, 2 = bottom, 3 = left
 			);
 
 		static Color RandomInitialChipColour()

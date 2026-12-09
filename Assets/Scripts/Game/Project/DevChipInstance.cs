@@ -20,6 +20,7 @@ namespace DLS.Game
 		public readonly HashSet<string> AllParentChipNames = new(ChipDescription.NameComparer);
 
 		public ChipDescription LastSavedDescription;
+		public bool HasCustomLayout; // Community-Edit port (moving pins)
 		DevPinInstance[] inputPins_cached = Array.Empty<DevPinInstance>();
 		bool elementsModifiedSinceLastArrayUpdate;
 
@@ -81,6 +82,7 @@ namespace DLS.Game
 		{
 			DevChipInstance instance = new();
 			instance.LastSavedDescription = description;
+			instance.HasCustomLayout = description.HasCustomLayout; // Community-Edit port (moving pins)
 
 			// Set any null arrays to empty so don't have to check
 			description.SubChips ??= Array.Empty<SubChipDescription>();
@@ -89,6 +91,13 @@ namespace DLS.Game
 			description.Wires ??= Array.Empty<WireDescription>();
 
 			bool anyElementFailedToLoad = false;
+
+			// Community-Edit port: a pure version difference also marks the chip as needing a resave,
+			// so opening an outdated chip automatically re-stamps it (instead of relying on the user to save).
+			if (!Main.DLSVersion.ToString().Equals(description.DLSVersion))
+			{
+				anyElementFailedToLoad = true;
+			}
 
 			// Load subchips
 			foreach (SubChipDescription subChipDescription in description.SubChips)
@@ -230,6 +239,7 @@ namespace DLS.Game
 		public void NotifySaved(ChipDescription savedDescription)
 		{
 			LastSavedDescription = savedDescription;
+			HasCustomLayout = savedDescription.HasCustomLayout; // Community-Edit port (moving pins): keep the live instance in sync so re-opening the customize menu restores the layout
 
 			RegenerateParentChipNamesHash();
 		}

@@ -71,6 +71,29 @@ namespace Seb.Helpers
 			return end;
 		}
 
+		// Unsigned 32-bit integer string (for wide dev-pin value display; 0xFFFFFFFF -> "4294967295")
+		public static int CreateUIntegerStringNonAlloc(char[] charArray, uint value)
+		{
+			int end = 0;
+			do
+			{
+				uint q = value / 10u;
+				charArray[end++] = (char)('0' + (value - q * 10u));
+				value = q;
+			} while (value > 0u);
+
+			int lo = 0;
+			int hi = end - 1;
+			while (lo < hi)
+			{
+				char tmp = charArray[lo];
+				charArray[lo++] = charArray[hi];
+				charArray[hi--] = tmp;
+			}
+
+			return end;
+		}
+
 		public static int CreateHexStringNonAlloc(char[] charArray, int value, bool upperCase = true)
 		{
 			const string hexDigits = "0123456789ABCDEF";

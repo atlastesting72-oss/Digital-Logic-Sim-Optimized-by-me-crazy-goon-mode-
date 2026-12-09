@@ -1,4 +1,5 @@
 using DLS.Game;
+using Seb.Helpers;
 using Seb.Vis;
 using Seb.Vis.UI;
 using UnityEngine;
@@ -14,6 +15,7 @@ namespace DLS.Graphics
 		{
 			Vector2 topLeft = UI.TopLeft;
 			if (simPausedBannerIsActive) topLeft += Vector2.down * InfoBarHeight;
+			if (InputHelper.LockMode) return; // Community-Edit port
 
 			UI.DrawPanel(topLeft, new Vector2(UI.Width, InfoBarHeight), ActiveUITheme.InfoBarCol, Anchor.TopLeft);
 

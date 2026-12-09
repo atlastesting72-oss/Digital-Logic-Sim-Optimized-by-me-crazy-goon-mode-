@@ -1,5 +1,6 @@
 using System;
 using DLS.Description;
+using Seb.Helpers;
 using DLS.Game;
 using Seb.Types;
 using Seb.Vis;
@@ -218,16 +219,27 @@ namespace DLS.Graphics
 			bool inPrefsMenu = UIDrawer.ActiveMenu == UIDrawer.MenuType.Preferences;
 			bool anyChange = false;
 
-			if (KeyboardShortcuts.ToggleGridShortcutTriggered)
+			// Community-Edit port: lock mode toggle (RightAlt+F12 by default)
+			if (KeyboardShortcuts.LockModeShortcutTriggered)
 			{
-				Project.ActiveProject.ToggleGridDisplay();
+				InputHelper.LockMode = !InputHelper.LockMode;
 				anyChange = true;
 			}
 
-			if (KeyboardShortcuts.SimPauseToggleShortcutTriggered)
+			// Don't allow other shortcuts if in lock mode
+			if (!InputHelper.LockMode)
 			{
-				Project.ActiveProject.description.Prefs_SimPaused = !Project.ActiveProject.description.Prefs_SimPaused;
-				anyChange = true;
+				if (KeyboardShortcuts.ToggleGridShortcutTriggered)
+				{
+					Project.ActiveProject.ToggleGridDisplay();
+					anyChange = true;
+				}
+
+				if (KeyboardShortcuts.SimPauseToggleShortcutTriggered)
+				{
+					Project.ActiveProject.description.Prefs_SimPaused = !Project.ActiveProject.description.Prefs_SimPaused;
+					anyChange = true;
+				}
 			}
 
 			if (anyChange)

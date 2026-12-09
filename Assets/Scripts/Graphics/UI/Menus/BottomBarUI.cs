@@ -18,22 +18,35 @@ namespace DLS.Graphics
 
 		const string shortcutTextCol = "<color=#666666ff>";
 
-		static readonly string[] menuButtonNames =
+		// Community-Edit port: labels reflect the (rebindable) shortcut settings
+		static string[] menuButtonNames => new string[]
 		{
-			$"NEW CHIP     {shortcutTextCol}Ctrl+N",
-			$"SAVE CHIP    {shortcutTextCol}Ctrl+S",
-			$"FIND CHIP    {shortcutTextCol}Ctrl+F",
-			$"LIBRARY      {shortcutTextCol}Ctrl+L",
-			$"PREFS        {shortcutTextCol}Ctrl+P",
-			$"QUIT         {shortcutTextCol}Ctrl+Q"
+			MenuHelper.PadWithSpacesAndInsertColorString("NEW CHIP", shortcutTextCol,
+				MenuHelper.GetStringRepresentationOfShortcut(Main.ActiveShortcutSettings.CreateNewChipShortcutTriggered), 19),
+			MenuHelper.PadWithSpacesAndInsertColorString("SAVE CHIP", shortcutTextCol,
+				MenuHelper.GetStringRepresentationOfShortcut(Main.ActiveShortcutSettings.SaveShortcutTriggered), 19),
+			MenuHelper.PadWithSpacesAndInsertColorString("FIND CHIP", shortcutTextCol,
+				MenuHelper.GetStringRepresentationOfShortcut(Main.ActiveShortcutSettings.SearchShortcutTriggered), 19),
+			MenuHelper.PadWithSpacesAndInsertColorString("ADD SPECIAL", shortcutTextCol,
+				MenuHelper.GetStringRepresentationOfShortcut(Main.ActiveShortcutSettings.SpecialChipsShortcutTriggered), 19),
+			MenuHelper.PadWithSpacesAndInsertColorString("LIBRARY", shortcutTextCol,
+				MenuHelper.GetStringRepresentationOfShortcut(Main.ActiveShortcutSettings.LibraryShortcutTriggered), 19),
+			MenuHelper.PadWithSpacesAndInsertColorString("STATS", shortcutTextCol,
+				MenuHelper.GetStringRepresentationOfShortcut(Main.ActiveShortcutSettings.StatsShortcutTriggered), 19),
+			MenuHelper.PadWithSpacesAndInsertColorString("PREFS", shortcutTextCol,
+				MenuHelper.GetStringRepresentationOfShortcut(Main.ActiveShortcutSettings.PreferencesShortcutTriggered), 19),
+			MenuHelper.PadWithSpacesAndInsertColorString("QUIT", shortcutTextCol,
+				MenuHelper.GetStringRepresentationOfShortcut(Main.ActiveShortcutSettings.QuitToMainMenuShortcutTriggered), 19),
 		};
 
 		const int NewChipButtonIndex = 0;
 		const int SaveChipButtonIndex = 1;
 		const int FindChipButtonIndex = 2;
-		const int LibraryButtonIndex = 3;
-		const int OptionsButtonIndex = 4;
-		const int QuitButtonIndex = 5;
+		const int AddSpecialButtonIndex = 3; // Community-Edit port
+		const int LibraryButtonIndex = 4;
+		const int StatsButtonIndex = 5; // Community-Edit port
+		const int OptionsButtonIndex = 6;
+		const int QuitButtonIndex = 7;
 
 		// ---- State ----
 		static float scrollX;
@@ -52,6 +65,8 @@ namespace DLS.Graphics
 
 		public static void DrawUI(Project project)
 		{
+			if (InputHelper.LockMode) return; // Community-Edit port: don't draw bottom bar if in lock mode
+
 			DrawBottomBar(project);
 
 			if (UIDrawer.ActiveMenu == UIDrawer.MenuType.BottomBarMenuPopup)
@@ -110,7 +125,9 @@ namespace DLS.Graphics
 				if (i == NewChipButtonIndex) CreateNewChip();
 				else if (i == SaveChipButtonIndex) OpenSaveMenu();
 				else if (i == FindChipButtonIndex) OpenSearchMenu();
+				else if (i == AddSpecialButtonIndex) OpenAddSpecialMenu(); // Community-Edit port
 				else if (i == LibraryButtonIndex) OpenLibraryMenu();
+				else if (i == StatsButtonIndex) OpenStatsMenu(); // Community-Edit port
 				else if (i == OptionsButtonIndex) OpenPreferencesMenu();
 				else if (i == QuitButtonIndex) ExitToMainMenu();
 			}
@@ -386,8 +403,10 @@ namespace DLS.Graphics
 		}
 
 		static void OpenSaveMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.ChipSave);
+		static void OpenAddSpecialMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.SpecialChipMaker); // Community-Edit port
 		static void OpenSearchMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.Search);
 		static void OpenLibraryMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.ChipLibrary);
+		static void OpenStatsMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.ProjectStats); // Community-Edit port
 		static void OpenPreferencesMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.Preferences);
 
 		static void CreateNewChip()
@@ -413,6 +432,8 @@ namespace DLS.Graphics
 				if (KeyboardShortcuts.LibraryShortcutTriggered) OpenLibraryMenu();
 			}
 
+			if (KeyboardShortcuts.StatsShortcutTriggered) OpenStatsMenu(); // Community-Edit port
+			if (KeyboardShortcuts.SpecialChipsShortcutTriggered) OpenAddSpecialMenu(); // Community-Edit port
 			if (KeyboardShortcuts.PreferencesShortcutTriggered) OpenPreferencesMenu();
 			if (KeyboardShortcuts.QuitToMainMenuShortcutTriggered) ExitToMainMenu();
 		}

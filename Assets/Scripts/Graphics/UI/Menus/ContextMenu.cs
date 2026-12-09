@@ -48,6 +48,15 @@ namespace DLS.Graphics
 		};
 
 		static readonly MenuEntry[] entries_builtinLED = entries_builtinSubchip.Concat(new[] { dividerMenuEntry }).Concat(pinColEntries).ToArray();
+		static readonly MenuEntry[] entries_builtinButton = entries_builtinLED; // Community-Edit port: button colour = LED colour entries
+
+		static readonly MenuEntry[] entries_builtinConstantChip = // Community-Edit port: CONSTANT-8
+{
+			new(Format("EDIT"), OpenConstantEditMenu, CanEditCurrentChip),
+			labelChipEntry,
+			deleteEntry
+		};
+
 
 		static readonly MenuEntry[] entries_builtinBus =
 		{
@@ -157,7 +166,7 @@ namespace DLS.Graphics
 		static void HandleOpenMenuInput()
 		{
 			// Open menu input
-			if (InputHelper.IsMouseDownThisFrame(MouseButton.Right) && !KeyboardShortcuts.CameraActionKeyHeld && !InteractionState.MouseIsOverUI)
+			if (InputHelper.IsMouseDownThisFrame(MouseButton.Right) && !KeyboardShortcuts.CameraActionKeyHeld && !InteractionState.MouseIsOverUI && !InputHelper.LockMode) // Community-Edit port
 			{
 				bool inCustomizeMenu = UIDrawer.ActiveMenu == UIDrawer.MenuType.ChipCustomization;
 				IInteractable hoverElement = InteractionState.ElementUnderMouse;
@@ -192,6 +201,8 @@ namespace DLS.Graphics
 							else if (subChip.ChipType is ChipType.Pulse) activeContextMenuEntries = entries_builtinPulseChip;
 							else if (ChipTypeHelper.IsBusType(subChip.ChipType)) activeContextMenuEntries = entries_builtinBus;
 							else if (subChip.ChipType == ChipType.DisplayLED) activeContextMenuEntries = entries_builtinLED;
+						else if (subChip.ChipType == ChipType.Button) activeContextMenuEntries = entries_builtinButton;
+						else if (subChip.ChipType == ChipType.Const_8Bit) activeContextMenuEntries = entries_builtinConstantChip;
 							else activeContextMenuEntries = entries_builtinSubchip;
 						}
 
@@ -353,7 +364,7 @@ namespace DLS.Graphics
 		{
 			if (!Project.ActiveProject.CanEditViewedChip || UIDrawer.ActiveMenu == UIDrawer.MenuType.ChipCustomization) return false;
 			if (interactionContext is PinInstance pin) return pin.IsSourcePin;
-			if (interactionContext is SubChipInstance subchip) return subchip.ChipType == ChipType.DisplayLED;
+			if (interactionContext is SubChipInstance subchip) return subchip.ChipType == ChipType.DisplayLED || subchip.ChipType == ChipType.Button;
 
 			return false;
 		}
@@ -372,6 +383,7 @@ namespace DLS.Graphics
 			else if (interactionContext is SubChipInstance subchip)
 			{
 				Project.ActiveProject.NotifyLEDColourChanged(subchip, (uint)col);
+				if (subchip.ChipType == ChipType.Button) subchip.OutputPins[0].Colour = col; // Community-Edit port: button colour also tints output pin
 			}
 			
 		}
@@ -412,6 +424,7 @@ namespace DLS.Graphics
 		static void OpenRamEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.RamEdit);
 
 		static void OpenPulseEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.PulseEdit);
+		static void OpenConstantEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.ConstantEdit); // Community-Edit port
 
 		static bool CanEditCurrentChip() => Project.ActiveProject.CanEditViewedChip;
 

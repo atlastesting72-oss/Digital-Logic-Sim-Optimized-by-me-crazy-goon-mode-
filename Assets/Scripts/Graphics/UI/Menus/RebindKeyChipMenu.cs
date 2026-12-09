@@ -1,4 +1,7 @@
+using System;
+using System.Linq;
 using DLS.Game;
+using DLS.Simulation;
 using Seb.Helpers;
 using Seb.Vis;
 using Seb.Vis.UI;
@@ -6,11 +9,12 @@ using UnityEngine;
 
 namespace DLS.Graphics
 {
+	// Community-Edit port: rebind a KEY chip by capturing a physical key (KeyCode), scroll input,
+	// or the "No Key" option (= output high when no keys are pressed).
 	public static class RebindKeyChipMenu
 	{
-		public const string allowedChars = "1234567890QWERTYUIOPASDFGHJKLZXCVBNM";
 		static SubChipInstance keyChip;
-		static string chosenKey;
+		static KeyCode chosenKey;
 
 		public static void DrawMenu()
 		{
@@ -22,22 +26,58 @@ namespace DLS.Graphics
 
 			using (UI.BeginBoundsScope(true))
 			{
-				if (InputHelper.AnyKeyOrMouseDownThisFrame && !string.IsNullOrEmpty(InputHelper.InputStringThisFrame))
+				// Draw the text instructions
+				UI.DrawText("Press a key to rebind\n (Alphanumeric, Symbols/Punctuation (Physical keys), and numpad keys only)", theme.FontBold, theme.FontSizeRegular, pos, Anchor.TextCentre, Color.white * 0.8f);
+
+				string chosenKeyName = InputHelper.UintToKeyName((uint)chosenKey);
+				float nameUILengthMultiplier = 1.2f;
+				float panelWidth = 3.5f + (chosenKeyName?.Length ?? 0) * nameUILengthMultiplier;
+
+				UI.DrawPanel(UI.PrevBounds.CentreBottom + Vector2.down, new Vector2(panelWidth, 3.5f), new Color(0.1f, 0.1f, 0.1f), Anchor.CentreTop);
+				UI.DrawText(chosenKeyName, theme.FontBold, theme.FontSizeRegular * 1.5f, UI.PrevBounds.Centre, Anchor.TextCentre, Color.white);
+
+				MenuHelper.CancelConfirmResult result = MenuHelper.DrawCancelConfirmButtons(UI.GetCurrentBoundsScope().BottomLeft, UI.GetCurrentBoundsScope().Width, true, false); // Can't use keybinds to select anymore
+
+				// Check if hovering over buttons
+				bool hoveringOverButtons = UI.MouseInsideBounds(UI.PrevBounds);
+
+				MenuHelper.DrawReservedMenuPanel(panelID, UI.GetCurrentBoundsScope());
+
+				// Draw no key pressed option (and check if clicked)
+				bool noKeyButtonUsed = false;
+				if (UI.Button("No Key", theme.ButtonTheme, new Vector2(UI.Centre.x, UI.GetCurrentBoundsScope().Bottom + 0.75f), new Vector2(7f, 1.6f), anchor: Anchor.Centre))
 				{
-					char activeChar = char.ToUpper(InputHelper.InputStringThisFrame[0]);
-					if (allowedChars.Contains(activeChar))
-					{
-						chosenKey = activeChar.ToString();
-					}
+					chosenKey = KeyCode.None;
+					noKeyButtonUsed = true;
 				}
 
-				UI.DrawText("Press a key to rebind\n (alphanumeric only)", theme.FontBold, theme.FontSizeRegular, pos, Anchor.TextCentre, Color.white * 0.8f);
+				hoveringOverButtons = hoveringOverButtons || UI.MouseInsideBounds(UI.PrevBounds);
 
-				UI.DrawPanel(UI.PrevBounds.CentreBottom + Vector2.down, Vector2.one * 3.5f, new Color(0.1f, 0.1f, 0.1f), Anchor.CentreTop);
-				UI.DrawText(chosenKey, theme.FontBold, theme.FontSizeRegular * 1.5f, UI.PrevBounds.Centre, Anchor.TextCentre, Color.white);
+				// Check if scrolling
+				float scrollInput = InputHelper.MouseScrollDelta.y;
+				bool scrolling = scrollInput != 0f;
 
-				MenuHelper.CancelConfirmResult result = MenuHelper.DrawCancelConfirmButtons(UI.GetCurrentBoundsScope().BottomLeft, UI.GetCurrentBoundsScope().Width, true);
-				MenuHelper.DrawReservedMenuPanel(panelID, UI.GetCurrentBoundsScope());
+				// Check for key input or scrolling only if not hovering over buttons
+				if ((InputHelper.AnyKeyOrMouseDownThisFrame || scrolling) && !hoveringOverButtons && !noKeyButtonUsed)
+				{
+					if (scrolling)
+					{
+						// 0 -> 99998 (unused), negative -> 99997 (Scroll Down), positive -> 99999 (Scroll Up)
+						uint scrollType = 99998;
+						if (scrollInput < 0f) scrollType = InputHelper.KeyCodeScrollDown;
+						else if (scrollInput > 0f) scrollType = InputHelper.KeyCodeScrollUp;
+
+						if (scrollType != 99998) chosenKey = (KeyCode)scrollType;
+					}
+					else
+					{
+						KeyCode activeKeyCode = InputHelper.GetKeyCodePressedThisFrame();
+						if (activeKeyCode != KeyCode.None && InputHelper.ValidInputKeys.Contains(activeKeyCode))
+						{
+							chosenKey = activeKeyCode;
+						}
+					}
+				}
 
 				if (result == MenuHelper.CancelConfirmResult.Cancel)
 				{
@@ -45,7 +85,7 @@ namespace DLS.Graphics
 				}
 				else if (result == MenuHelper.CancelConfirmResult.Confirm)
 				{
-					Project.ActiveProject.NotifyKeyChipBindingChanged(keyChip, chosenKey[0]);
+					Project.ActiveProject.NotifyKeyChipBindingChanged(keyChip, (uint)chosenKey);
 					UIDrawer.SetActiveMenu(UIDrawer.MenuType.None);
 				}
 			}
@@ -54,7 +94,7 @@ namespace DLS.Graphics
 		public static void OnMenuOpened()
 		{
 			keyChip = (SubChipInstance)ContextMenu.interactionContext;
-			chosenKey = keyChip.activationKeyString;
+			chosenKey = (KeyCode)keyChip.InternalData[0];
 		}
 	}
 }

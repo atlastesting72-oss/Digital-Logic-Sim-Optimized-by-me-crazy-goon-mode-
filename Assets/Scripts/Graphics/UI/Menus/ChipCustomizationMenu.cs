@@ -29,6 +29,14 @@ namespace DLS.Graphics
 		static readonly UIHandle ID_ColourPicker = new("CustomizeMenu_ChipCol");
 		static readonly UIHandle ID_ColourHexInput = new("CustomizeMenu_ChipColHexInput");
 		static readonly UIHandle ID_NameDisplayOptions = new("CustomizeMenu_NameDisplayOptions");
+		public static readonly UIHandle ID_LayoutOptions = new("CustomizeMenu_LayoutOptions"); // Community-Edit port (moving pins)
+		public static bool isCustomLayout; // Community-Edit port (moving pins)
+
+		static readonly string[] layoutOptions = // Community-Edit port (moving pins)
+		{
+			"Layout: Default",
+			"Layout: Custom"
+		};
 		static readonly UI.ScrollViewDrawElementFunc drawDisplayScrollEntry = DrawDisplayScroll;
 		static readonly Func<string, bool> hexStringInputValidator = ValidateHexStringInput;
 
@@ -60,6 +68,33 @@ namespace DLS.Graphics
 			// ---- Chip name UI ----
 			int nameDisplayMode = UI.WheelSelector(ID_NameDisplayOptions, nameDisplayOptions, NextPos(), new Vector2(pw, DrawSettings.ButtonHeight), theme.OptionsWheel, Anchor.TopLeft);
 			ChipSaveMenu.ActiveCustomizeDescription.NameLocation = (NameDisplayLocation)nameDisplayMode;
+
+			// ---- Chip layout UI ---- (Community-Edit port, moving pins)
+			int layoutMode = UI.WheelSelector(ID_LayoutOptions, layoutOptions, NextPos(), new Vector2(pw, DrawSettings.ButtonHeight), theme.OptionsWheel, Anchor.TopLeft);
+			if (layoutMode == 0 && isCustomLayout)
+			{
+				// Switch to default layout: reset pins to their standard faces and re-run the default layout
+				isCustomLayout = false;
+				ChipSaveMenu.ActiveCustomizeChip.SetCustomLayout(false);
+				ResetPinsToDefaultLayout();
+				ChipSaveMenu.ActiveCustomizeChip.updateMinSize();
+				if (ChipSaveMenu.ActiveCustomizeChip.MinSize.x > ChipSaveMenu.ActiveCustomizeDescription.Size.x)
+				{
+					ChipSaveMenu.ActiveCustomizeDescription.Size.x = ChipSaveMenu.ActiveCustomizeChip.MinSize.x;
+				}
+				if (ChipSaveMenu.ActiveCustomizeChip.MinSize.y > ChipSaveMenu.ActiveCustomizeDescription.Size.y)
+				{
+					ChipSaveMenu.ActiveCustomizeDescription.Size.y = ChipSaveMenu.ActiveCustomizeChip.MinSize.y;
+				}
+				ChipSaveMenu.ActiveCustomizeChip.UpdatePinLayout();
+			}
+			else if (layoutMode == 1 && !isCustomLayout)
+			{
+				// Switch to custom layout (dragging a pin also switches automatically)
+				isCustomLayout = true;
+				ChipSaveMenu.ActiveCustomizeChip.SetCustomLayout(true);
+				ChipSaveMenu.ActiveCustomizeChip.UpdatePinLayout();
+			}
 
 			// ---- Chip colour UI ----
 			Color newCol = UI.DrawColourPicker(ID_ColourPicker, NextPos(), pw, Anchor.TopLeft);
@@ -151,12 +186,52 @@ namespace DLS.Graphics
 			// Init name display mode
 			WheelSelectorState nameDisplayWheelState = UI.GetWheelSelectorState(ID_NameDisplayOptions);
 			nameDisplayWheelState.index = (int)ChipSaveMenu.ActiveCustomizeDescription.NameLocation;
+
+			// Init layout mode from the viewed chip (Community-Edit port, moving pins)
+			isCustomLayout = Project.ActiveProject.ViewedChip.HasCustomLayout;
+			WheelSelectorState layoutWheelState = UI.GetWheelSelectorState(ID_LayoutOptions);
+			layoutWheelState.index = isCustomLayout ? 1 : 0;
+		}
+
+		static void ResetPinsToDefaultLayout() // Community-Edit port (moving pins)
+		{
+			foreach (PinInstance pin in ChipSaveMenu.ActiveCustomizeChip.InputPins)
+			{
+				pin.face = 3;
+				pin.LocalPosY = 0;
+			}
+			foreach (PinInstance pin in ChipSaveMenu.ActiveCustomizeChip.OutputPins)
+			{
+				pin.face = 1;
+				pin.LocalPosY = 0;
+			}
 		}
 
 		static void UpdateCustomizeDescription()
 		{
 			List<DisplayInstance> displays = ChipSaveMenu.ActiveCustomizeChip.Displays;
 			ChipSaveMenu.ActiveCustomizeDescription.Displays = displays.Select(s => s.Desc).ToArray();
+
+			// Community-Edit port (moving pins): save pin face + offset and the custom-layout flag
+			ChipSaveMenu.ActiveCustomizeDescription.HasCustomLayout = isCustomLayout;
+			PinDescription[] descInputs = ChipSaveMenu.ActiveCustomizeDescription.InputPins;
+			PinDescription[] descOutputs = ChipSaveMenu.ActiveCustomizeDescription.OutputPins;
+			PinInstance[] chipInputs = ChipSaveMenu.ActiveCustomizeChip.InputPins;
+			PinInstance[] chipOutputs = ChipSaveMenu.ActiveCustomizeChip.OutputPins;
+			for (int i = 0; i < descInputs.Length && i < chipInputs.Length; i++)
+			{
+				descInputs[i].LocalOffset = chipInputs[i].LocalPosY;
+				descInputs[i].face = chipInputs[i].face;
+				ChipSaveMenu.ActiveCustomizeChip.Description.InputPins[i].LocalOffset = chipInputs[i].LocalPosY;
+				ChipSaveMenu.ActiveCustomizeChip.Description.InputPins[i].face = chipInputs[i].face;
+			}
+			for (int i = 0; i < descOutputs.Length && i < chipOutputs.Length; i++)
+			{
+				descOutputs[i].LocalOffset = chipOutputs[i].LocalPosY;
+				descOutputs[i].face = chipOutputs[i].face;
+				ChipSaveMenu.ActiveCustomizeChip.Description.OutputPins[i].LocalOffset = chipOutputs[i].LocalPosY;
+				ChipSaveMenu.ActiveCustomizeChip.Description.OutputPins[i].face = chipOutputs[i].face;
+			}
 		}
 
 		static void UpdateChipColHexStringFromColour(Color col)

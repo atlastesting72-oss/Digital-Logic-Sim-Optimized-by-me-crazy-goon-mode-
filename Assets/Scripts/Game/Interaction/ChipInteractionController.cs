@@ -49,6 +49,7 @@ namespace DLS.Game
 		public bool IsPlacingElementOrCreatingWire => isPlacingNewElements || IsCreatingWire;
 		public bool IsPlacingOrMovingElementOrCreatingWire => isPlacingNewElements || IsMovingSelection || IsCreatingWire || isMovingWireEditPoint;
 		public bool CanInteractWithPin => CanInteract;
+		public bool CanInteractWithButton => CanInteract; // Community-Edit port: clickable displays
 		public bool CanInteractWithPinStateDisplay => CanInteract && !IsCreatingWire && Project.ActiveProject.CanEditViewedChip;
 		public bool CanInteractWithPinHandle => CanInteractWithPinStateDisplay;
 
@@ -65,7 +66,7 @@ namespace DLS.Game
 		}
 
 		// Don't allow interaction with wire that's currently being placed (this would allow it to try to connect to itself for example...)
-		public bool CanInteractWithWire(WireInstance wire) => CanInteract && wire != WireToPlace;
+		public bool CanInteractWithWire(WireInstance wire) => CanInteract && wire != WireToPlace && !InputHelper.LockMode; // Community-Edit port
 
 		public bool CanCompleteWireConnection(WireInstance wireToConnectTo, out PinInstance endPin)
 		{
@@ -185,8 +186,8 @@ namespace DLS.Game
 
 		void HandleKeyboardInput()
 		{
-			// Ignore shortcuts if don't have control
-			if (!HasControl) return;
+			// Ignore shortcuts if don't have control or lock mode is enabled (Community-Edit port)
+			if (!HasControl || InputHelper.LockMode) return;
 
 			if (KeyboardShortcuts.UndoShortcutTriggered) ActiveDevChip.UndoController.TryUndo();
 			else if (KeyboardShortcuts.RedoShortcutTriggered) ActiveDevChip.UndoController.TryRedo();
@@ -240,9 +241,12 @@ namespace DLS.Game
 			if (HasControl) UpdatePositionsToMouse();
 
 			// --- Mouse button input ---
-			if (InputHelper.IsMouseDownThisFrame(MouseButton.Left)) HandleLeftMouseDown();
-			if (InputHelper.IsMouseUpThisFrame(MouseButton.Left)) HandleLeftMouseUp();
-			if (InputHelper.IsMouseDownThisFrame(MouseButton.Right)) HandleRightMouseDown();
+			if (!InputHelper.LockMode) // Community-Edit port
+			{
+				if (InputHelper.IsMouseDownThisFrame(MouseButton.Left)) HandleLeftMouseDown();
+				if (InputHelper.IsMouseUpThisFrame(MouseButton.Left)) HandleLeftMouseUp();
+				if (InputHelper.IsMouseDownThisFrame(MouseButton.Right)) HandleRightMouseDown();
+			}
 
 			// Shift + scroll to increase vertical spacing between elements when placing multiple at a time
 			// (disabled if elements were duplicated since then we want to preserve relative positions)
@@ -449,12 +453,12 @@ namespace DLS.Game
 			SelectionBoxStartPos = InputHelper.MousePosWorld;
 			straightLineMoveState = StraightLineMoveState.None;
 
-			if (InteractionState.ElementUnderMouse == null) ExitWireEditMode();
+			if (InteractionState.ElementUnderMouse == null || InteractionState.ElementUnderMouse is IClickable) ExitWireEditMode(); // Community-Edit port: clickable displays
 
 			if (InteractionState.MouseIsOverUI) return;
 
 			// Confirm placement of new item
-			if (IsPlacingElementOrCreatingWire)
+			if (IsPlacingElementOrCreatingWire && !InputHelper.LockMode) // Community-Edit port
 			{
 				// Place wire
 				if (IsCreatingWire) //
@@ -943,7 +947,17 @@ namespace DLS.Game
 				elementToPlace.MoveStartPosition -= Vector2.right * busPairSpacing / 2;
 
 				ChipType terminusType = ChipTypeHelper.GetCorrespondingBusTerminusType(chipType);
-				ChipDescription terminusDescription = Project.ActiveProject.chipLibrary.GetChipDescription(ChipTypeHelper.GetName(terminusType));
+				ChipDescription terminusDescription;
+				if (chipType == ChipType.Bus_VarBit)
+				{
+					// Variable-width buses build their terminus directly (library names are per-width)
+					int busWidth = BuiltinChipCreator.GetVarBitWidth(((SubChipInstance)elementToPlace).Description);
+					terminusDescription = BuiltinChipCreator.CreateVarBusTerminus(busWidth);
+				}
+				else
+				{
+					terminusDescription = Project.ActiveProject.chipLibrary.GetChipDescription(ChipTypeHelper.GetName(terminusType));
+				}
 				SubChipInstance terminus = (SubChipInstance)StartPlacing(terminusDescription, position, false);
 
 				SubChipInstance busOrigin = (SubChipInstance)elementToPlace;

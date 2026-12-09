@@ -293,14 +293,35 @@ namespace DLS.Game
 		}
 
 		// Key chip has been bound to a different key, so simulation must be updated
-		public void NotifyKeyChipBindingChanged(SubChipInstance keyChip, char newKey)
+		// Community-Edit port: key chip bound to a Unity KeyCode (0 = "no key pressed")
+		public void NotifyKeyChipBindingChanged(SubChipInstance keyChip, uint keyCode)
 		{
 			if (rootSimChip != null && rootSimChip.TryGetSubChipFromID(keyChip.ID, out SimChip simChip))
 			{
-				simChip.InternalState[0] = newKey;
+				simChip.InternalState[0] = keyCode;
 				Simulator.NotifyChipInternalStateChanged(simChip);
 			}
-			keyChip.SetKeyChipActivationChar(newKey);
+			keyChip.SetKeyChipActivationKeyCode(keyCode);
+		}
+
+		// Community-Edit port: toggle/DIP-switch state changed (persisted through InternalData on save)
+		public void NotifyToggleStateChanged(SimChip simChip)
+		{
+			if (ViewedChip != null && ViewedChip.TryGetSubChipByID(simChip.ID, out SubChipInstance instance))
+			{
+				instance.UpdateInternalData(simChip.InternalState);
+			}
+		}
+
+		// Community-Edit port: CONSTANT-8 value edited via its menu
+		public void NotifyConstantEdited(SubChipInstance constantChip, uint value)
+		{
+			constantChip.InternalData[0] = value & 0xFFu;
+			if (rootSimChip != null && rootSimChip.TryGetSubChipFromID(constantChip.ID, out SimChip simChip))
+			{
+				simChip.UpdateInternalState(constantChip.InternalData);
+				Simulator.NotifyChipInternalStateChanged(simChip);
+			}
 		}
 
 		// Chip's pulse width has been changed, so simulation must be updated
@@ -798,6 +819,61 @@ namespace DLS.Game
 		{
 			description = editedProjectDesc;
 			SaveCurrentProjectDescription();
+		}
+
+		// ---- Special chip maker (Community-Edit port): runtime creation of var-width pins/buses + merge/split pairs ----
+
+		public void AddNewPinSize(int pinSize)
+		{
+			if (pinSize < 1) return;
+			description.CustomPinBitCounts ??= new List<int>();
+			if (description.CustomPinBitCounts.Contains(pinSize)) return;
+			description.CustomPinBitCounts.Add(pinSize);
+
+			ChipDescription inPin = BuiltinChipCreator.CreateVarInOutPin(ChipType.In_VarBit, pinSize);
+			ChipDescription outPin = BuiltinChipCreator.CreateVarInOutPin(ChipType.Out_VarBit, pinSize);
+			ChipDescription bus = BuiltinChipCreator.CreateVarBus(pinSize);
+			ChipDescription busTerminus = BuiltinChipCreator.CreateVarBusTerminus(pinSize);
+			chipLibrary.NotifyChipSaved(inPin);
+			chipLibrary.NotifyChipSaved(outPin);
+			chipLibrary.NotifyChipSaved(bus);
+			chipLibrary.NotifyChipSaved(busTerminus, true);
+
+			if (description.ChipCollections != null)
+			{
+				ChipCollection inOut = description.ChipCollections.FirstOrDefault(c => c.Name == "IN/OUT");
+				if (inOut != null)
+				{
+					inOut.Chips.Add(inPin.Name);
+					inOut.Chips.Add(outPin.Name);
+				}
+				ChipCollection busCol = description.ChipCollections.FirstOrDefault(c => c.Name == "BUS");
+				if (busCol != null) busCol.Chips.Add(bus.Name);
+			}
+		}
+
+		public void AddNewMergeSplit(int a, int b)
+		{
+			SplitMergePair pair = new(Math.Max(a, b), Math.Min(a, b));
+			if (pair.Big <= pair.Small) return;
+			description.SplitMergePairs ??= new List<SplitMergePair>();
+			if (description.SplitMergePairs.Any(p => (p.Big == pair.Big && p.Small == pair.Small) || (p.Big == pair.Small && p.Small == pair.Big))) return;
+			description.SplitMergePairs.Add(pair);
+
+			ChipDescription mergeChip = BuiltinChipCreator.CreateVarMerge(pair.Small, pair.Big);
+			ChipDescription splitChip = BuiltinChipCreator.CreateVarSplit(pair.Big, pair.Small);
+			chipLibrary.NotifyChipSaved(mergeChip);
+			chipLibrary.NotifyChipSaved(splitChip);
+
+			if (description.ChipCollections != null)
+			{
+				ChipCollection mergeSplit = description.ChipCollections.FirstOrDefault(c => c.Name == "MERGE/SPLIT");
+				if (mergeSplit != null)
+				{
+					mergeSplit.Chips.Add(mergeChip.Name);
+					mergeSplit.Chips.Add(splitChip.Name);
+				}
+			}
 		}
 
 		public void SaveCurrentProjectDescription()

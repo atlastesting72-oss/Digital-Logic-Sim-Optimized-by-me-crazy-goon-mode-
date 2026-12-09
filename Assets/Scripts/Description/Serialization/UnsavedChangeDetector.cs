@@ -27,6 +27,7 @@ namespace DLS.Description
 			if (!SubChipsEqual(a.SubChips, b.SubChips)) return false;
 			if (!WiresEqual(a.Wires, b.Wires)) return false;
 			if (!DisplaysEqual(a.Displays, b.Displays)) return false;
+			if (a.HasCustomLayout != b.HasCustomLayout) return false; // Community-Edit port (moving pins)
 
 			return true;
 		}
@@ -50,6 +51,7 @@ namespace DLS.Description
 				if (pa.ID != pb.ID || pa.BitCount != pb.BitCount || pa.Colour != pb.Colour || pa.ValueDisplayMode != pb.ValueDisplayMode) return false;
 				if (!string.Equals(pa.Name, pb.Name, StringComparison.Ordinal)) return false;
 				if (!VecApprox(pa.Position, pb.Position)) return false;
+				if (pa.face != pb.face || !FloatApprox(pa.LocalOffset, pb.LocalOffset)) return false; // Community-Edit port (moving pins)
 			}
 			return true;
 		}

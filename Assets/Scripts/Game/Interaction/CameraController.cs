@@ -65,7 +65,7 @@ namespace DLS.Game
 				return;
 			}
 
-			if (KeyboardShortcuts.ResetCameraShortcutTriggered)
+			if (KeyboardShortcuts.ResetCameraShortcutTriggered && !InputHelper.LockMode) // Community-Edit port
 			{
 				chipViewStateLookup.Remove(Project.ActiveProject.ViewedChip.ChipName);
 			}
@@ -80,7 +80,7 @@ namespace DLS.Game
 		// Pan with middle-mouse drag or alt+left-mouse drag
 		static void HandlePanInput(Vector2 mouseScreenPos)
 		{
-			if (CanMove)
+			if (CanMove && !InputHelper.LockMode) // Community-Edit port
 			{
 				bool altLeftMouseDown = KeyboardShortcuts.CameraActionKeyHeld && InputHelper.IsMouseDownThisFrame(MouseButton.Left);
 				bool middleMouseDown = InputHelper.IsMouseDownThisFrame(MouseButton.Middle);
@@ -114,7 +114,7 @@ namespace DLS.Game
 		// Zoom with middle mouse scroll, or alt+right-mouse drag
 		static void HandleZoomInput(Vector2 mouseScreenPos)
 		{
-			if (CanStartNewInput && CanZoom)
+			if (CanStartNewInput && CanZoom && !InputHelper.LockMode) // Community-Edit port
 			{
 				float scrollY = CanMiddleMouseZoom() ? InputHelper.MouseScrollDelta.y : 0f;
 				if (isDragZoomingCamera || scrollY != 0f)
