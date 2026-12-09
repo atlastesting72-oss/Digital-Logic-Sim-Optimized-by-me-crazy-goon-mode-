@@ -19,7 +19,9 @@ namespace DLS.Game
 			foreach (ChipDescription chip in builtinChips)
 			{
 				// Bus terminus chip should not be shown to the user (it is created automatically upon placement of a bus start point)
-				bool hidden = ChipTypeHelper.IsBusTerminusType(chip.ChipType) || chip.ChipType == ChipType.dev_Ram_8Bit;
+				// Community-Edit polish: the Toggle (latching DIP switch) is likewise hidden from the player-facing
+				// library (redundant with the button); it stays registered so existing placements keep loading and working
+				bool hidden = ChipTypeHelper.IsBusTerminusType(chip.ChipType) || chip.ChipType == ChipType.dev_Ram_8Bit || chip.ChipType == ChipType.Toggle;
 
 				AddChipToLibrary(chip, hidden);
 				builtinChipNames.Add(chip.Name);

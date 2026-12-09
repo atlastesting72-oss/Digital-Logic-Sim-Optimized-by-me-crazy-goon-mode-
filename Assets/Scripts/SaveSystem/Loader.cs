@@ -66,7 +66,7 @@ namespace DLS.SaveSystem
 				("BASIC", ChipType.SPS),
 				("BASIC", ChipType.RTC),
 				("IN/OUT", ChipType.Button),
-				("IN/OUT", ChipType.Toggle),
+				// ("IN/OUT", ChipType.Toggle) removed — Community-Edit polish: DIP switch no longer offered (redundant with button + IN pins)
 				("MEMORY", ChipType.EEPROM_256x16),
 				("DISPLAY", ChipType.DisplayDot_128x64),
 				("DISPLAY", ChipType.DisplayRGB_64x64),

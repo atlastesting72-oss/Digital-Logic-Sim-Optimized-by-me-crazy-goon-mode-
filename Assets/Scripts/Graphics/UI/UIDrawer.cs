@@ -18,6 +18,7 @@ namespace DLS.Graphics
 			RebindKeyChip,
 			RomEdit,
 			RamEdit,
+			EepromEdit, // Community-Edit polish: EEPROM 256x16 contents editor
 			PulseEdit,
 		ConstantEdit, // Community-Edit port: CONSTANT-8 value editor
 			UnsavedChanges,
@@ -71,6 +72,7 @@ namespace DLS.Graphics
 			else if (menuToDraw == MenuType.RebindKeyChip) RebindKeyChipMenu.DrawMenu();
 			else if (menuToDraw == MenuType.RomEdit) RomEditMenu.DrawMenu();
 			else if (menuToDraw == MenuType.RamEdit) RamEditMenu.DrawMenu();
+			else if (menuToDraw == MenuType.EepromEdit) EepromEditMenu.DrawMenu(); // Community-Edit polish
 			else if (menuToDraw == MenuType.UnsavedChanges) UnsavedChangesPopup.DrawMenu();
 			else if (menuToDraw == MenuType.Search) SearchPopup.DrawMenu();
 			else if (menuToDraw == MenuType.ChipLabelPopup) ChipLabelMenu.DrawMenu();
@@ -108,6 +110,7 @@ namespace DLS.Graphics
 				else if (ActiveMenu == MenuType.RebindKeyChip) RebindKeyChipMenu.OnMenuOpened();
 				else if (ActiveMenu == MenuType.RomEdit) RomEditMenu.OnMenuOpened();
 				else if (ActiveMenu == MenuType.RamEdit) RamEditMenu.OnMenuOpened();
+				else if (ActiveMenu == MenuType.EepromEdit) EepromEditMenu.OnMenuOpened(); // Community-Edit polish
 				else if (ActiveMenu == MenuType.Search) SearchPopup.OnMenuOpened();
 				else if (ActiveMenu == MenuType.ChipLabelPopup) ChipLabelMenu.OnMenuOpened();
 				else if (ActiveMenu == MenuType.PulseEdit) PulseEditMenu.OnMenuOpened();

@@ -44,8 +44,10 @@ namespace DLS.Game
 					ChipType.Out_4Bit,
 					ChipType.Out_8Bit,
 					ChipType.Out_VarBit,
-					ChipType.Button,
-					ChipType.Toggle
+					ChipType.Button
+					// Community-Edit polish: ChipType.Toggle (latching DIP switch) removed from the player-facing
+					// library as redundant with the button + IN pins; the description stays registered so
+					// existing placements in saved projects keep loading and working
 				),
 				CreateChipCollection("MERGE/SPLIT",
 					ChipType.Merge_1To4Bit,

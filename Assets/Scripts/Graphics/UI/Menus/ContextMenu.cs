@@ -86,6 +86,13 @@ namespace DLS.Graphics
 			deleteEntry
 		};
 
+		static readonly MenuEntry[] entries_builtinEepromSubchip = // Community-Edit polish: EEPROM 256x16 contents editor
+		{
+			new(Format("EDIT"), OpenEepromEditMenu, CanEditCurrentChip),
+			labelChipEntry,
+			deleteEntry
+		};
+
 		static readonly MenuEntry[] entries_builtinPulseChip =
 		{
 			new(Format("EDIT"), OpenPulseEditMenu, CanEditCurrentChip),
@@ -171,7 +178,10 @@ namespace DLS.Graphics
 				bool inCustomizeMenu = UIDrawer.ActiveMenu == UIDrawer.MenuType.ChipCustomization;
 				IInteractable hoverElement = InteractionState.ElementUnderMouse;
 
-				bool openSubChipContextMenu = hoverElement is SubChipInstance && !inCustomizeMenu;
+				// Community-Edit polish: clickable displays (button/toggle) resolve to their placed subchip
+				// so the subchip context menu (label, colour, delete) opens instead of the display being undeletable
+				bool isClickableDisplayHover = hoverElement is DisplayInstance disp && disp.RootSubChip != null;
+				bool openSubChipContextMenu = (hoverElement is SubChipInstance || isClickableDisplayHover) && !inCustomizeMenu;
 				bool openDevPinContextMenu = (hoverElement is PinInstance pin && pin.parent is DevPinInstance) || hoverElement is DevPinInstance;
 				bool openWireContextMenu = hoverElement is WireInstance;
 				bool openSubchipOutputPinContextMenu = hoverElement is PinInstance pin2 && pin2.parent is SubChipInstance && pin2.IsSourcePin && !pin2.IsBusPin;
@@ -184,7 +194,8 @@ namespace DLS.Graphics
 
 					if (openSubChipContextMenu)
 					{
-						SubChipInstance subChip = (SubChipInstance)hoverElement;
+						SubChipInstance subChip = hoverElement as SubChipInstance ?? ((DisplayInstance)hoverElement).RootSubChip; // Community-Edit polish: display -> root subchip
+						interactionContext = subChip;
 						interactionContextName = subChip.Description.Name;
 
 						if (subChip.ChipType == ChipType.Custom)
@@ -197,6 +208,7 @@ namespace DLS.Graphics
 							headerName = ChipTypeHelper.IsBusType(subChip.ChipType) ? "BUS" : subChip.Description.Name;
 							if (subChip.ChipType is ChipType.Key) activeContextMenuEntries = entries_builtinKeySubchip;
 							else if (subChip.ChipType == ChipType.Rom_256x16) activeContextMenuEntries = entries_builtinRomSubchip;
+						else if (subChip.ChipType == ChipType.EEPROM_256x16) activeContextMenuEntries = entries_builtinEepromSubchip; // Community-Edit polish
 							else if (ChipTypeHelper.IsRamType(subChip.ChipType) || ChipTypeHelper.IsByteRomType(subChip.ChipType) || subChip.ChipType == ChipType.dev_Ram_8Bit) activeContextMenuEntries = entries_builtinRamSubchip;
 							else if (subChip.ChipType is ChipType.Pulse) activeContextMenuEntries = entries_builtinPulseChip;
 							else if (ChipTypeHelper.IsBusType(subChip.ChipType)) activeContextMenuEntries = entries_builtinBus;
@@ -422,6 +434,7 @@ namespace DLS.Graphics
 		static void OpenRomEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.RomEdit);
 
 		static void OpenRamEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.RamEdit);
+		static void OpenEepromEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.EepromEdit); // Community-Edit polish
 
 		static void OpenPulseEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.PulseEdit);
 		static void OpenConstantEditMenu() => UIDrawer.SetActiveMenu(UIDrawer.MenuType.ConstantEdit); // Community-Edit port

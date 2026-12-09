@@ -515,7 +515,8 @@
 			};
 
 			Color col = GetColor(new(0.1f, 0.1f, 0.1f));
-			Vector2 size = Vector2.one * GridSize * 6;
+			// Community-Edit polish: widen the chip so the "CONSTANT" name label fits inside its bounds
+			Vector2 size = new(GridSize * 10, GridSize * 6);
 
 			return CreateBuiltinChipDescription(ChipType.Const_8Bit, size, col, null, outputPins);
 		}
