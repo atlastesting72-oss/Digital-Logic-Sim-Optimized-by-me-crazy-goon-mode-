@@ -62,8 +62,17 @@ namespace DLS.Game
 		{
 			get
 			{
-				int gridDst = BitCount is PinBitCount.Bit1 or PinBitCount.Bit4 ? 6 : BitCount is PinBitCount.Bit8 or PinBitCount.Bit16 ? 9 : 12;
-				return HandlePosition + faceDir * (GridSize * gridDst);
+				// Community-Edit polish: connector distance scales with the selector's actual width so it
+				// sits just past the selector's outer edge (the fixed grid-unit offsets assumed the old
+				// 4-column selectors and landed mid-panel for the wide 2-row layouts).
+				// 1/4-bit and 8-bit keep their original offsets (selectors unchanged).
+				float connectorDst = BitCount switch
+				{
+					PinBitCount.Bit1 or PinBitCount.Bit4 => GridSize * 6,
+					PinBitCount.Bit8 => GridSize * 9,
+					_ => DevPinHandleWidth / 2 + 0.065f + StateGridSize.x + 0.09f
+				};
+				return HandlePosition + faceDir * connectorDst;
 			}
 		}
 
