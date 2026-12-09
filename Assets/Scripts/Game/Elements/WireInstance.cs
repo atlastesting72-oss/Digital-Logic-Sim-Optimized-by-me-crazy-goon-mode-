@@ -360,11 +360,14 @@ namespace DLS.Game
 			}
 		}
 
-		public Color GetColour(int bitIndex)
+		public Color GetColour(int bitIndex, int alternateIndex = -1)
 		{
 			Color col = IsFullyConnected ? SourcePin.GetStateCol(bitIndex, false, false) : DrawSettings.ActiveTheme.StateDisconnectedCol;
 
-			if (bitCount != PinBitCount.Bit1 && bitIndex % 2 == 0)
+			// When a multi-bit wire is drawn slimmed (every other strand hidden), the alternating
+			// highlight is based on the drawn strand position so adjacent visible strands still alternate.
+			int altIndex = alternateIndex == -1 ? bitIndex : alternateIndex;
+			if (bitCount != PinBitCount.Bit1 && altIndex % 2 == 0)
 			{
 				Color alternatingWireHighlightDisconnected = Color.white * 0.075f;
 				Color alternatingWireHighlightConnected = Color.white * 0.01f;
@@ -373,6 +376,10 @@ namespace DLS.Game
 
 			return col;
 		}
+
+		// Cached bit-width label for the optional thickness display under slimmed wide wires
+		string widthLabel;
+		public string WidthLabel => widthLabel ??= ((int)bitCount).ToString();
 
 		public static Vector2 ClosestPointOnLineSegment(Vector2 p, Vector2 a1, Vector2 a2)
 		{

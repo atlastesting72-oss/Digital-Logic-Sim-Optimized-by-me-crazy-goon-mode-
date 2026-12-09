@@ -18,6 +18,7 @@ namespace DLS.Description
 		public int Prefs_GridDisplayMode;
 		public int Prefs_Snapping;
 		public int Prefs_StraightWires;
+		public int Prefs_WireThicknessDisplayMode;
 		public bool Prefs_SimPaused;
 		public int Prefs_SimTargetStepsPerSecond;
 		public int Prefs_SimStepsPerClockTick;

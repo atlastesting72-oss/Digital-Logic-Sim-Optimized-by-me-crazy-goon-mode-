@@ -6,7 +6,7 @@ namespace DLS.Graphics
 {
 	public static class WireLayoutHelper
 	{
-		public static void CreateMultiBitWireLayout(WireInstance.BitWire[] bitWires, WireInstance wire, float thickness)
+		public static void CreateMultiBitWireLayout(WireInstance.BitWire[] bitWires, WireInstance wire, float thickness, int strandStride = 1)
 		{
 			// At 1, wires are spaced apart by their thickness. This can cause slight slivers due to antialiasing, so smoosh slightly.
 			const float thicknessOffsetT = 0.925f;
@@ -21,19 +21,24 @@ namespace DLS.Graphics
 				}
 			}
 
+			// Slimmed rendering (Community-Edit): for wide wires only every strandStride-th bit is drawn.
+			// The spacing is scaled so the visible bundle occupies the same total spread as an 8-bit wire.
+			int numVisible = (numBits + strandStride - 1) / strandStride;
+
 			// Ensure initialized
-			for (int b = 0; b < numBits; b++)
+			for (int v = 0; v < numVisible; v++)
 			{
-				if (bitWires[b].Points == null || bitWires[b].Points.Length != pointCount)
+				if (bitWires[v * strandStride].Points == null || bitWires[v * strandStride].Points.Length != pointCount)
 				{
-					bitWires[b].Points = new Vector2[pointCount];
+					bitWires[v * strandStride].Points = new Vector2[pointCount];
 				}
 			}
 
 			Vector2 dirPrev = Vector2.zero;
 			float offsetSign = 1f;
-			float halfNumBitsMinusOne = (numBits - 1) * 0.5f;
+			float halfNumBitsMinusOne = (numVisible - 1) * 0.5f;
 			float bitSpacing = thickness * 2f * thicknessOffsetT;
+			if (strandStride > 1 && numVisible > 1) bitSpacing = (7f * bitSpacing) / (numVisible - 1);
 
 			float minX = float.MaxValue, minY = float.MaxValue;
 			float maxX = float.MinValue, maxY = float.MinValue;
@@ -69,10 +74,11 @@ namespace DLS.Graphics
 					}
 				}
 
-				for (int bitIndex = 0; bitIndex < numBits; bitIndex++)
+				for (int v = 0; v < numVisible; v++)
 				{
+					int bitIndex = v * strandStride;
 					Vector2[] pts = bitWires[bitIndex].Points;
-					float bitOffsetDst = (bitIndex - halfNumBitsMinusOne) * bitSpacing;
+					float bitOffsetDst = (v - halfNumBitsMinusOne) * bitSpacing;
 
 					Vector2 bitWireOffset = wirePerpDir * bitOffsetDst;
 					Vector2 posA = i == 0 ? wireCentreA + bitWireOffset : pts[i];

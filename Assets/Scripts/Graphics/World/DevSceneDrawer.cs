@@ -1184,7 +1184,10 @@ namespace DLS.Graphics
 			const float sqrDstThreshold = highlightDstThreshold * highlightDstThreshold;
 			bool canInteract = controller.CanInteractWithWire(wire);
 
-			WireLayoutHelper.CreateMultiBitWireLayout(wire.BitWires, wire, WireThickness);
+			// Community-Edit (slim wide wires): 16/32-bit wires draw every other strand, spaced so the
+			// visible bundle matches the width of an 8-bit wire.
+			int strandStride = (int)wire.bitCount >= 16 ? 2 : 1;
+			WireLayoutHelper.CreateMultiBitWireLayout(wire.BitWires, wire, WireThickness, strandStride);
 
 			if (!IsBoxVisible(wire.CachedBoundsMin, wire.CachedBoundsMax)) return;
 
@@ -1193,14 +1196,28 @@ namespace DLS.Graphics
 				&& mousePos.y >= wire.CachedBoundsMin.y - highlightDstThreshold && mousePos.y <= wire.CachedBoundsMax.y + highlightDstThreshold;
 
 			WireInstance.BitWire[] bitWires = wire.BitWires;
-			for (int bitIndex = 0; bitIndex < bitWires.Length; bitIndex++)
+			int numVisibleStrands = (bitWires.Length + strandStride - 1) / strandStride;
+			for (int v = 0; v < numVisibleStrands; v++)
 			{
-				Color col = wire.GetColour(bitIndex);
+				int bitIndex = v * strandStride;
+				Color col = wire.GetColour(bitIndex, v);
 				float sqrInteractDst = WireDrawer.DrawWireStraightCulled(bitWires[bitIndex].Points, thickness, col, mousePos, checkMouse, highlightDstThreshold, viewMin, viewMax);
 				if (checkMouse && sqrInteractDst < sqrDstThreshold)
 				{
 					InteractionState.NotifyElementUnderMouse(wire);
 					checkMouse = false; // already registered this wire
+				}
+			}
+
+			// Community-Edit: optionally display the wire thickness (bit width) as a number below the wire
+			if (Project.ActiveProject.description.Prefs_WireThicknessDisplayMode == 1)
+			{
+				Vector2 labelBottomLeft = wire.CachedBoundsMin + new Vector2(0, -0.6f);
+				if (IsBoxVisible(labelBottomLeft, wire.CachedBoundsMax))
+				{
+					float labelCentreX = (wire.CachedBoundsMin.x + wire.CachedBoundsMax.x) * 0.5f;
+					Vector2 labelCentre = new(labelCentreX, wire.CachedBoundsMin.y - 0.14f);
+					Draw.Text(FontBold, wire.WidthLabel, FontSizePinLabel, labelCentre, Anchor.TextFirstLineCentre, Color.white * 0.7f);
 				}
 			}
 		}

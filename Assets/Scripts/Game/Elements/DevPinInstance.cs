@@ -70,7 +70,7 @@ namespace DLS.Game
 				{
 					PinBitCount.Bit1 or PinBitCount.Bit4 => GridSize * 6,
 					PinBitCount.Bit8 => GridSize * 9,
-					_ => DevPinHandleWidth / 2 + 0.065f + StateGridSize.x + 0.09f
+					_ => DevPinHandleWidth / 2 + 0.065f + StateGridSize.x + 0.1385f
 				};
 				return HandlePosition + faceDir * connectorDst;
 			}
