@@ -18,8 +18,27 @@ namespace DLS.Graphics
 
 		const string shortcutTextCol = "<color=#666666ff>";
 
-		// Community-Edit port: labels reflect the (rebindable) shortcut settings
-		static string[] menuButtonNames => new string[]
+		// Community-Edit port: labels reflect the (rebindable) shortcut settings.
+		// Built at most once per frame: the property is read ~18 times per frame while the menu is open and each build
+		// allocates 8 padded strings + an array. (Shortcuts are mutated in place on rebind, so cache per frame, not per reference.)
+		static string[] cachedMenuButtonNames;
+		static int cachedMenuButtonNamesFrame = -1;
+
+		static string[] menuButtonNames
+		{
+			get
+			{
+				int frame = Time.frameCount;
+				if (cachedMenuButtonNames == null || frame != cachedMenuButtonNamesFrame)
+				{
+					cachedMenuButtonNames = BuildMenuButtonNames();
+					cachedMenuButtonNamesFrame = frame;
+				}
+				return cachedMenuButtonNames;
+			}
+		}
+
+		static string[] BuildMenuButtonNames() => new string[]
 		{
 			MenuHelper.PadWithSpacesAndInsertColorString("NEW CHIP", shortcutTextCol,
 				MenuHelper.GetStringRepresentationOfShortcut(Main.ActiveShortcutSettings.CreateNewChipShortcutTriggered), 19),

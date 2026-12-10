@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using DLS.Description;
 using DLS.Game;
+using DLS.Simulation;
 using UnityEngine;
 using Random = System.Random;
 
@@ -15,7 +16,33 @@ namespace DLS.SaveSystem
 		static int ComparePins(DevPinInstance a, DevPinInstance b)
 		{
 			int cmp = b.Position.y.CompareTo(a.Position.y);
-			return cmp != 0 ? cmp : a.Position.x.CompareTo(b.Position.x);
+			if (cmp == 0) cmp = a.Position.x.CompareTo(b.Position.x);
+			// List.Sort is unstable (upstream used stable OrderBy/ThenBy): tie-break on ID so pins at identical
+			// positions keep a deterministic order between save and reload.
+			return cmp != 0 ? cmp : a.ID.CompareTo(b.ID);
+		}
+
+		// Dev pins always carry the DEFAULT face from the dev-chip's point of view (input = 1, output = 3), never the
+		// customized one, so a description built from the dev chip must take face/offset from the last saved description
+		// when the chip has a custom layout. Without this, re-saving a custom-layout chip outside the customize menu
+		// (e.g. Project.UpdateAndSaveAffectedChips after renaming/deleting a subchip, or the load-repair auto-save) wrote
+		// HasCustomLayout = true with inputs on the right and outputs on the left.
+		static void ApplySavedPinLayout(PinDescription[] pins, PinDescription[] savedPins, int defaultFace)
+		{
+			for (int i = 0; i < pins.Length; i++)
+			{
+				pins[i].face = defaultFace; // newly added pin: default side for its kind
+				if (savedPins == null) continue;
+				for (int j = 0; j < savedPins.Length; j++)
+				{
+					if (savedPins[j].ID == pins[i].ID)
+					{
+						pins[i].face = savedPins[j].face;
+						pins[i].LocalOffset = savedPins[j].LocalOffset;
+						break;
+					}
+				}
+			}
 		}
 
 		public static ChipDescription CreateChipDescription(DevChipInstance chip)
@@ -58,8 +85,14 @@ namespace DLS.SaveSystem
 			PinDescription[] outputPins = outPinList.Count == 0 ? Array.Empty<PinDescription>() : new PinDescription[outPinList.Count];
 			for (int i = 0; i < outPinList.Count; i++) outputPins[i] = CreatePinDescription(outPinList[i]);
 
+			if (hasSavedDesc && descOld.HasCustomLayout)
+			{
+				ApplySavedPinLayout(inputPins, descOld.InputPins, 3);  // inputs default to the left edge
+				ApplySavedPinLayout(outputPins, descOld.OutputPins, 1); // outputs default to the right edge
+			}
+
 			SubChipDescription[] subchips = subChipList.Count == 0 ? Array.Empty<SubChipDescription>() : new SubChipDescription[subChipList.Count];
-			for (int i = 0; i < subChipList.Count; i++) subchips[i] = CreateSubChipDescription(subChipList[i]);
+			for (int i = 0; i < subChipList.Count; i++) subchips[i] = CreateSubChipDescription(subChipList[i], chip.SimChip);
 
 			Vector2 minChipsSize = SubChipInstance.CalculateMinChipSize(inputPins, outputPins, name);
 			size = Vector2.Max(minChipsSize, size);
@@ -88,7 +121,11 @@ namespace DLS.SaveSystem
 			};
 		}
 
-		public static SubChipDescription CreateSubChipDescription(SubChipInstance subChip)
+		public static SubChipDescription CreateSubChipDescription(SubChipInstance subChip) => CreateSubChipDescription(subChip, null);
+
+		// liveParent: the SimChip simulating the dev chip that owns subChip (may be null). Used to persist EEPROM
+		// contents written by the running circuit, which live only in the SimChip state, never in InternalData.
+		public static SubChipDescription CreateSubChipDescription(SubChipInstance subChip, SimChip liveParent)
 		{
 			OutputPinColourInfo[] outColInfo = null;
 			if (!subChip.IsBus)
@@ -109,6 +146,13 @@ namespace DLS.SaveSystem
 			else
 			{
 				internalDataCopy = (uint[])subChip.InternalData?.Clone();
+				if (subChip.ChipType == ChipType.EEPROM_256x16 && internalDataCopy != null && liveParent != null
+					&& liveParent.TryGetSubChipFromID(subChip.ID, out SimChip liveEeprom))
+				{
+					uint[] live = liveEeprom.InternalState;
+					int n = Math.Min(256, Math.Min(live.Length, internalDataCopy.Length)); // data words only, not the clock-edge word
+					Array.Copy(live, internalDataCopy, n);
+				}
 			}
 
 			return new SubChipDescription

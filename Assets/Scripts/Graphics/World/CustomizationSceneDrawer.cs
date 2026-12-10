@@ -79,7 +79,9 @@ namespace DLS.Graphics
 
 		static void HandlePinDragging() // Community-Edit port (moving pins)
 		{
-			if (InteractionState.MouseIsOverUI) return;
+			// Only block STARTING a drag over UI: an ongoing drag must still see the mouse release, otherwise releasing
+			// over the panel left the pin stuck to the cursor.
+			if (InteractionState.MouseIsOverUI && !isDraggingPin) return;
 
 			// Start dragging a pin
 			if (InputHelper.IsMouseDownThisFrame(MouseButton.Left))
@@ -212,6 +214,10 @@ namespace DLS.Graphics
 
 		public static void OnCustomizationMenuOpened()
 		{
+			// Drop any pin drag left over from a previous session of the menu (selectedPin would point at a stale chip)
+			isDraggingPin = false;
+			selectedPin = null;
+			isPinPositionValid = true;
 		}
 
 		static void HandleDisplayScaling()

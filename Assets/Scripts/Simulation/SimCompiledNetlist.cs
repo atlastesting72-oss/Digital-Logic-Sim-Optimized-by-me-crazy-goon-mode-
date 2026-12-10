@@ -405,6 +405,9 @@ namespace DLS.Simulation
 		readonly int[] keyNodes;
 		readonly int[] keyboardNodes;
 		readonly int[] freeRngNodes;
+		// Nodes whose output depends on wall-clock / sim-speed rather than on their inputs (RTC, SPS).
+		// Nothing else ever wakes them, so they are polled: scheduled every tick and at the start of every batch.
+		readonly int[] polledNodes;
 		readonly BuzzerBinding[] buzzers;
 		readonly int[] cyclePartner;
 
@@ -465,6 +468,7 @@ namespace DLS.Simulation
 			int[] keyNodes,
 			int[] keyboardNodes,
 			int[] freeRngNodes,
+			int[] polledNodes,
 			BuzzerBinding[] buzzers,
 			int[] cyclePartner,
 			Dictionary<int, int> rootInputPinIdToSignal,
@@ -499,6 +503,7 @@ namespace DLS.Simulation
 			this.keyNodes = keyNodes;
 			this.keyboardNodes = keyboardNodes;
 			this.freeRngNodes = freeRngNodes;
+			this.polledNodes = polledNodes;
 			this.buzzers = buzzers;
 			this.cyclePartner = cyclePartner;
 			this.rootInputPinIdToSignal = rootInputPinIdToSignal;
@@ -861,6 +866,10 @@ namespace DLS.Simulation
 			int[] rngs = freeRngNodes;
 			for (int i = 0; i < rngs.Length; i++) ScheduleNow(rngs[i]);
 
+			// Poll RTC / SPS chips (their outputs change with wall-clock time, not with their inputs)
+			int[] polled = polledNodes;
+			for (int i = 0; i < polled.Length; i++) ScheduleNow(polled[i]);
+
 			if (dirtyL3 != 0)
 			{
 				DrainDirtyBitset(stepsPerClockTransition, simFrame, keyMask);
@@ -881,6 +890,9 @@ namespace DLS.Simulation
 			if (count <= 0) return 0;
 
 			DrainExternalDirtyNodes();
+			// Polled nodes (RTC / SPS) must get at least one real tick per batch, otherwise the quiescent
+			// fast-forward below would skip the whole batch and their outputs would never refresh.
+			for (int i = 0; i < polledNodes.Length; i++) ScheduleNow(polledNodes[i]);
 			if (keyNodes.Length > 0 && (keyMask != lastKeyMask || SimKeyboardHelper.CurrentMaskHi != lastKeyMaskHi))
 			{
 				lastKeyMask = keyMask;
@@ -1686,8 +1698,8 @@ namespace DLS.Simulation
 				}
 			case OpCode.StateOut: // Community-Edit port: BUTTON / TOGGLE / CONSTANT-8 (state word -> output)
 				{
-					uint mask = (node.Flags & 1u) != 0 ? 0xFFu : 1u;
-					newVal = internalStates[node.Aux][0] & mask;
+					// In0 = output mask (1 or 0xFF), In1 = state word index (see EmitBuiltinNode)
+					newVal = internalStates[node.Aux][node.In1] & (uint)node.In0;
 					break;
 				}
 			case OpCode.Detector: // Community-Edit port: classify input as 0 / 1 / Z
@@ -3157,6 +3169,7 @@ namespace DLS.Simulation
 				List<int> keys = new List<int>();
 				List<int> keyboards = new List<int>();
 				List<int> freeRngs = new List<int>();
+				List<int> polled = new List<int>();
 				Dictionary<SimChip, int> chipToStateNode = new Dictionary<SimChip, int>();
 				int[] cyclePartner = new int[nodeCount];
 				for (int i = 0; i < nodeCount; i++) cyclePartner[i] = -1;
@@ -3322,6 +3335,8 @@ namespace DLS.Simulation
 							break;
 						case OpCode.StateOut: // Community-Edit port: BUTTON / TOGGLE / CONSTANT-8
 							fn.Aux = tn.StateIndex;
+							fn.In0 = (tn.Aux & 1) != 0 ? 0xFF : 1; // output mask
+							fn.In1 = tn.Aux >> 1;                  // state word index
 							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
 							break;
 						case OpCode.Detector: // Community-Edit port: 0/1/Z input classification
@@ -3335,10 +3350,12 @@ namespace DLS.Simulation
 							break;
 						case OpCode.Rtc: // Community-Edit port: unix TIME[32]
 							fn.Aux = tn.StateIndex;
+							polled.Add(n);
 							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
 							break;
 						case OpCode.Sps: // Community-Edit port: speed statistics
 							fn.Aux = tn.StateIndex;
+							polled.Add(n);
 							if (tn.OwnerChip != null) chipToStateNode[tn.OwnerChip] = n;
 							break;
 						case OpCode.RgbTouch: // Community-Edit port: RGB touchscreen
@@ -3418,6 +3435,7 @@ namespace DLS.Simulation
 					keys.Count == 0 ? Array.Empty<int>() : keys.ToArray(),
 					keyboards.Count == 0 ? Array.Empty<int>() : keyboards.ToArray(),
 					freeRngs.Count == 0 ? Array.Empty<int>() : freeRngs.ToArray(),
+					polled.Count == 0 ? Array.Empty<int>() : polled.ToArray(),
 					buzzerBindings,
 					cyclePartner,
 					rootInputSignals,
@@ -4308,7 +4326,14 @@ namespace DLS.Simulation
 						stateIdx = AddBuiltinState(sub, 1);
 						stateOwner = sub;
 						break;
-					case ChipType.Button:
+					// StateOut config is packed into TempNode.Aux as (wordIndex << 1) | is8Bit (NOT into Flags: Flags bits 0/1
+				// are FlagHasBackEdgeIn/Out and get OR-ed in by the emitter).
+				case ChipType.Button:
+						op = OpCode.StateOut; // 1-bit pressed state (word 1; word 0 = colour) -> OUT
+						stateIdx = AddBuiltinState(sub, 2);
+						stateOwner = sub;
+						varDims = 1 << 1;
+						break;
 					case ChipType.Toggle:
 						op = OpCode.StateOut; // 1-bit state -> OUT
 						stateIdx = AddBuiltinState(sub, 1);
@@ -4318,7 +4343,7 @@ namespace DLS.Simulation
 						op = OpCode.StateOut; // 8-bit state -> VALUE OUT
 						stateIdx = AddBuiltinState(sub, 1);
 						stateOwner = sub;
-						stateOpFlags = 1;
+						varDims = 1;
 						break;
 					case ChipType.Detector:
 						op = OpCode.Detector;
@@ -4594,6 +4619,31 @@ namespace DLS.Simulation
 							case ChipType.Merge_4To8Bit:
 								val = bit < 4 ? ResolveBit(p.InputPins[1], bit) : (bit < 8 ? ResolveBit(p.InputPins[0], bit - 4) : -1);
 								break;
+							// Variable-width split/merge (same MSB-first group layout as OpCode.SplitVar / MergeVar).
+							// These are accepted by CollectPureNandNetwork, so they MUST be resolved here: falling
+							// through to default resolved every bit to -1, which the truth-table pass treats as a
+							// constant 0 and silently baked a wrong LUT for e.g. "8-bit in -> Split_Var -> NOTs".
+							case ChipType.Split_Var:
+							{
+								int outIdx = IndexOfPin(p.OutputPins, pin);
+								int small = pin.BitCount;
+								int big = p.InputPins.Length > 0 ? p.InputPins[0].BitCount : 0;
+								int loBit = big - (outIdx + 1) * small;
+								if (outIdx >= 0 && bit < small && loBit >= 0) val = ResolveBit(p.InputPins[0], loBit + bit);
+								break;
+							}
+							case ChipType.Merge_Var:
+							{
+								int big = pin.BitCount;
+								int small = p.InputPins.Length > 0 ? p.InputPins[0].BitCount : 0;
+								if (small > 0 && bit < big)
+								{
+									int grp = (big - 1 - bit) / small;
+									int inBit = bit - (big - (grp + 1) * small);
+									if (grp < p.InputPins.Length && inBit >= 0) val = ResolveBit(p.InputPins[grp], inBit);
+								}
+								break;
+							}
 							default:
 								if (ChipTypeHelper.IsBusOriginType(p.ChipType)) val = ResolveBit(p.InputPins[0], bit);
 								break;

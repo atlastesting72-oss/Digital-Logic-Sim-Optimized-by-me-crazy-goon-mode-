@@ -83,7 +83,10 @@ namespace DLS.Graphics
 		{
 			Simulator.UpdateInPausedState();
 			
-			if (KeyboardShortcuts.CancelShortcutTriggered && activePopup == PopupKind.None)
+			// While the Controls screen is capturing a key, Esc belongs to the capture (it used to close the screen
+			// and silently discard every pending rebind)
+			bool controlsCapturing = activeMenuScreen == MenuScreen.Controls && ControlsScreen.IsCapturingKey;
+			if (KeyboardShortcuts.CancelShortcutTriggered && activePopup == PopupKind.None && !controlsCapturing)
 			{
 				BackToMain();
 			}

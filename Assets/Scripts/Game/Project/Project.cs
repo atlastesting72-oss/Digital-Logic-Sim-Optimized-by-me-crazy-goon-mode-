@@ -61,6 +61,7 @@ namespace DLS.Game
 		public const float SimulationPerformanceTimeWindowSec = 1.5f;
 
 		volatile bool simThreadActive;
+		Thread simThread;
 		public volatile bool advanceSingleSimStep;
 		public volatile int simPausedSingleStepCounter;
 		public volatile bool haltedByBreakpoint;
@@ -121,7 +122,7 @@ namespace DLS.Game
 			}
 
 			simThreadActive = true;
-			Thread simThread = new(SimThread)
+			simThread = new(SimThread)
 			{
 				Priority = System.Threading.ThreadPriority.AboveNormal,
 				Name = "DLS_SimThread",
@@ -361,9 +362,34 @@ namespace DLS.Game
 		{
 			if (rootSimChip != null && rootSimChip.TryGetSubChipFromID(romChip.ID, out SimChip simChip))
 			{
-				simChip.UpdateInternalState(romChip.InternalData);
+				if (romChip.ChipType == ChipType.EEPROM_256x16)
+				{
+					// Only the 256 data words: word [256] is the live clock-edge flag owned by the simulation.
+					// Overwriting it with the (stale) saved value could fake a rising edge and trigger a write.
+					uint[] live = simChip.InternalState;
+					uint[] data = romChip.InternalData;
+					int n = Math.Min(EepromDataWords, Math.Min(live.Length, data?.Length ?? 0));
+					for (int i = 0; i < n; i++) live[i] = data[i];
+				}
+				else
+				{
+					simChip.UpdateInternalState(romChip.InternalData);
+				}
 				Simulator.NotifyChipInternalStateChanged(simChip);
 			}
+		}
+
+		const int EepromDataWords = 256;
+
+		// EEPROM contents are written by the running circuit into the live SimChip state, which is a separate array
+		// from SubChipInstance.InternalData. Pull the live data words back so the editor shows current contents.
+		public void SyncEepromFromSim(SubChipInstance eepromChip)
+		{
+			if (eepromChip == null || eepromChip.InternalData == null) return;
+			if (!TryGetViewedSubSimChip(eepromChip.ID, out SimChip simChip)) return;
+			uint[] live = simChip.InternalState;
+			int n = Math.Min(EepromDataWords, Math.Min(live.Length, eepromChip.InternalData.Length));
+			for (int i = 0; i < n; i++) eepromChip.InternalData[i] = live[i];
 		}
 
 		public void NotifyLEDColourChanged(SubChipInstance ledChip, uint colIndex)
@@ -574,6 +600,14 @@ namespace DLS.Game
 		public void NotifyExit()
 		{
 			simThreadActive = false;
+			// Wait (bounded) for the sim thread to leave its loop: Simulator state is static, so the next project's
+			// sim thread must not start while this one is still mid-batch on the shared compiled netlist.
+			Thread t = simThread;
+			simThread = null;
+			if (t != null && t != Thread.CurrentThread && t.IsAlive)
+			{
+				t.Join(500);
+			}
 		}
 
 		void SimThread()

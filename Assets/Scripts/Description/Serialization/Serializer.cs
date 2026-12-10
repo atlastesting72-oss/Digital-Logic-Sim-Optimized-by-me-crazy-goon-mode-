@@ -31,7 +31,8 @@ namespace DLS.Description
 		{
 			string dir = Path.GetDirectoryName(path);
 			if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-			using StreamWriter streamWriter = new(path, false, Encoding.UTF8, 16384);
+			// No BOM (Encoding.UTF8 writes EF BB BF): matches upstream output and keeps files readable by external JSON tools
+			using StreamWriter streamWriter = new(path, false, new UTF8Encoding(false), 16384);
 			SerializeToTextWriter(obj, streamWriter);
 		}
 

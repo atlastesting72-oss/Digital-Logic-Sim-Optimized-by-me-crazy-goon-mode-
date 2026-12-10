@@ -377,6 +377,8 @@ namespace DLS.Graphics
 		{
 			eepromSubChip = ContextMenu.interactionContext as SubChipInstance;
 			isReadOnly = eepromSubChip == null || Project.ActiveProject == null || !Project.ActiveProject.CanEditViewedChip;
+			// Show what the circuit has actually written (live sim state), not the contents from the last load
+			Project.ActiveProject?.SyncEepromFromSim(eepromSubChip);
 
 			stagedEdits.Clear();
 			pendingClearAll = false;

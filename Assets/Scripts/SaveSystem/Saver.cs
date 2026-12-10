@@ -90,7 +90,8 @@ namespace DLS.SaveSystem
 				OutputPins = (PinDescription[])desc.OutputPins?.Clone(),
 				SubChips = subChipsCopy,
 				Wires = wiresCopy,
-				Displays = (DisplayDescription[])desc.Displays?.Clone()
+				Displays = (DisplayDescription[])desc.Displays?.Clone(),
+				HasCustomLayout = desc.HasCustomLayout // was dropped: cancelling the customize menu reverted to the default layout
 			};
 		}
 

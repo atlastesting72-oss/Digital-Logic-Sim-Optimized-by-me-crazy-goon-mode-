@@ -66,6 +66,7 @@ namespace DLS.Graphics
             // UI States
             bool keyBeingAssigned;
             bool altKeyBeingAssigned;
+            public bool IsCapturing => keyBeingAssigned || altKeyBeingAssigned;
 
 
             public ShortcutEditingCollapsable(Shortcut relatedShortcut, string name)
@@ -172,8 +173,12 @@ namespace DLS.Graphics
                         if (InputHelper.AnyKeyOrMouseDownThisFrame)
                         {
                             KeyCode keyPressed = InputHelper.GetFirstValidKeyCodePressed();
-                            relatedShortcut.KeyCode = isKeyCodeModifierKeyCode(keyPressed) ? KeyCode.None : keyPressed;
-                            RegenerateShortcutDesc() ;
+                            // A mouse click yields KeyCode.None: treat it as "cancel capture", not "clear the binding"
+                            if (keyPressed != KeyCode.None)
+                            {
+                                relatedShortcut.KeyCode = isKeyCodeModifierKeyCode(keyPressed) ? KeyCode.None : keyPressed;
+                                RegenerateShortcutDesc();
+                            }
                         }
                     }
 
@@ -186,8 +191,11 @@ namespace DLS.Graphics
                         if (InputHelper.AnyKeyOrMouseDownThisFrame)
                         {
                             KeyCode keyPressed = InputHelper.GetFirstValidKeyCodePressed();
-                            relatedShortcut.AlternativeKeyCode = isKeyCodeModifierKeyCode(keyPressed) ? KeyCode.None : keyPressed;
-                            RegenerateShortcutDesc();
+                            if (keyPressed != KeyCode.None) // mouse click = cancel capture (see above)
+                            {
+                                relatedShortcut.AlternativeKeyCode = isKeyCodeModifierKeyCode(keyPressed) ? KeyCode.None : keyPressed;
+                                RegenerateShortcutDesc();
+                            }
                         }
                     }
 
@@ -226,6 +234,19 @@ namespace DLS.Graphics
                     }
                 }
 
+            }
+        }
+
+        // True while a Key / Alt Key button is waiting for a key press (main menu must not treat Esc as "back" then)
+        public static bool IsCapturingKey
+        {
+            get
+            {
+                for (int i = 0; i < collapsables.Count; i++)
+                {
+                    if (collapsables[i].IsCapturing) return true;
+                }
+                return false;
             }
         }
 

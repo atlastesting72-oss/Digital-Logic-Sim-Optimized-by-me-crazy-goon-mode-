@@ -147,7 +147,10 @@ namespace DLS.Simulation
 			Volatile.Write(ref heldKeyMask, (long)mask);
 			Volatile.Write(ref heldKeyMaskHi, (long)maskHi);
 
-			if (captureAsciiQueue && !modBlocked)
+			// The ASCII stream must NOT be blocked by Shift (it is how capitals / symbols are typed);
+			// only Ctrl / Alt combos (editor shortcuts) are kept out of it.
+			bool asciiBlocked = !specialKeysMode && (InputHelper.CtrlIsHeld || InputHelper.AltIsHeld);
+			if (captureAsciiQueue && !asciiBlocked)
 			{
 				string typed = InputHelper.InputStringThisFrame;
 				bool sawNewline = false;
