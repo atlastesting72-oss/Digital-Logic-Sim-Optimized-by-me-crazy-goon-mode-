@@ -808,7 +808,10 @@ namespace DLS.Graphics
 				InteractionState.NotifyElementUnderMouse(display);
 			}
 
-			rootChip.IsSelected = clicked ? false : rootChip.IsSelected;
+			// Pressing a button/toggle must not leave its chip selected. Go through the controller: flipping IsSelected
+			// alone left the chip in SelectedElements (looked deselected but Delete still removed it, and moves
+			// treated it as an obstacle to itself).
+			if (clicked && rootChip != null && rootChip.IsSelected) controller?.Deselect(rootChip);
 
 			display.LastDrawBounds = bounds;
 			return bounds;

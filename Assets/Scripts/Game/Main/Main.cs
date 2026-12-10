@@ -13,6 +13,11 @@ namespace DLS.Game
 	{
 		public static readonly Version DLSVersion = new(2, 1, 6);
 		public static readonly Version DLSVersion_EarliestCompatible = new(2, 0, 0);
+		// Written into saved projects as "<EarliestCompatible>-optimized". Upstream DLS parses each part with int.Parse,
+		// so it lists these projects as "Unrecognized project format" instead of opening them and crashing on the
+		// fork's extra chip types / 16-32 bit pins. This build's Version.Parse ignores the suffix.
+		public const string ForkSaveVersionTag = "-optimized";
+		public static string EarliestCompatibleSaveString => DLSVersion_EarliestCompatible + ForkSaveVersionTag;
 		public const string LastUpdatedString = "5 May 2025";
 		// Community-Edit port: mod version identity shown on the main menu
 		public static readonly Version DLSVersion_ModdedID = new(1, 2, 1);
@@ -95,7 +100,7 @@ namespace DLS.Game
 			{
 				ProjectName = projectName,
 				DLSVersion_LastSaved = DLSVersion.ToString(),
-				DLSVersion_EarliestCompatible = DLSVersion_EarliestCompatible.ToString(),
+				DLSVersion_EarliestCompatible = EarliestCompatibleSaveString,
 				CreationTime = DateTime.Now,
 				StepsRanSinceCreated = 0, // Community-Edit port: project stats
 				TimeSpentSinceCreated = new CustomStopwatch(),
@@ -155,6 +160,8 @@ namespace DLS.Game
 
 			public static Version Parse(string versionString)
 			{
+				int tagStart = versionString.IndexOf('-'); // ignore suffixes such as ForkSaveVersionTag
+				if (tagStart >= 0) versionString = versionString.Substring(0, tagStart);
 				string[] versionParts = versionString.Split('.');
 				int major = int.Parse(versionParts[0]);
 				int minor = int.Parse(versionParts[1]);

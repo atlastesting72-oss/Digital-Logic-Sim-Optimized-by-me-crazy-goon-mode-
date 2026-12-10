@@ -31,8 +31,11 @@ namespace DLS.Simulation
 		static bool hasAnyInput;
 
 		// "Special keys" mode: when active, modifier keys (ctrl/alt/shift) and scroll register as key-chip
-		// inputs. Toggled in-game with RightAlt + F12.
-		static volatile bool specialKeysMode;
+		// inputs. This IS Lock Mode (InputHelper.LockMode, toggled by the rebindable Lock Mode shortcut, RightAlt+F12
+		// by default): lock mode disables editor shortcuts, which is exactly when modifiers are free to drive the
+		// circuit. It used to be a separate hard-coded RightAlt+F12 toggle that drifted out of sync with Lock Mode
+		// (e.g. after rebinding it, or when one toggle fired and the other didn't).
+		static bool specialKeysMode => InputHelper.LockMode;
 
 		// Lock-free monotonic ring buffer for KEYBOARD (ASCII FIFO) chips.
 		// Each KEYBOARD chip tracks its own cursor against globalAsciiSeq so multiple chips don't steal keys.
@@ -88,13 +91,6 @@ namespace DLS.Simulation
 		// Call from Main Thread
 		public static void RefreshInputState(bool captureAsciiQueue = true)
 		{
-			// Toggle "special keys mode" with RightAlt + F12 (checked every frame so the
-			// toggle works even while modifier keys are held)
-			if (InputHelper.IsKeyDownThisFrame(KeyCode.F12) && InputHelper.IsKeyHeld(KeyCode.RightAlt))
-			{
-				specialKeysMode = !specialKeysMode;
-			}
-
 			bool modBlocked = !specialKeysMode && (InputHelper.CtrlIsHeld || InputHelper.AltIsHeld || InputHelper.ShiftIsHeld);
 			float scrollInput = InputHelper.MouseScrollDelta.y;
 			ulong mask = 0;
@@ -147,9 +143,11 @@ namespace DLS.Simulation
 			Volatile.Write(ref heldKeyMask, (long)mask);
 			Volatile.Write(ref heldKeyMaskHi, (long)maskHi);
 
-			// The ASCII stream must NOT be blocked by Shift (it is how capitals / symbols are typed);
-			// only Ctrl / Alt combos (editor shortcuts) are kept out of it.
-			bool asciiBlocked = !specialKeysMode && (InputHelper.CtrlIsHeld || InputHelper.AltIsHeld);
+			// The ASCII stream must NOT be blocked by Shift (it is how capitals / symbols are typed), nor by AltGr
+			// (reported as RightAlt, plus Ctrl on Windows; types '@', '{', '\\' etc. on many European layouts).
+			// Only plain Ctrl / LeftAlt combos (editor shortcuts) are kept out of it.
+			bool asciiBlocked = !specialKeysMode && !InputHelper.RightAltIsHeld
+				&& (InputHelper.CtrlIsHeld || InputHelper.IsKeyHeld(KeyCode.LeftAlt));
 			if (captureAsciiQueue && !asciiBlocked)
 			{
 				string typed = InputHelper.InputStringThisFrame;

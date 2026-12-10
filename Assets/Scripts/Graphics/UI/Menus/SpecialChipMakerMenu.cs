@@ -255,7 +255,8 @@ namespace DLS.Graphics
 			{
 				foreach (int pinBit in custom)
 				{
-					PinBitCountsMade.Add(pinBit);
+					// Widths the loader drops (saved by older builds) don't exist in the library: don't offer them
+					if (BuiltinChipCreator.IsValidVarBitWidth(pinBit)) PinBitCountsMade.Add(pinBit);
 				}
 			}
 			foreach (int pinBit in PinBitCountsAwaitingSave)
@@ -299,8 +300,10 @@ namespace DLS.Graphics
 
 		public static (bool valid, string reason) RealSizeConfirmation(int a)
 		{
-			if (a < 1) { return (false, "Pin size must be at least 1 bit."); }
-			if (a > 32) { return (false, "Pin size is limited to 32 bits."); }
+			// Custom widths must match what the loader rebuilds (BuiltinChipCreator.CreateVarBuiltins keeps 9-32 only):
+			// accepting e.g. 5 used to create chips that silently vanished -- with their placed instances -- on reload.
+			if (a < BuiltinChipCreator.MinVarBitWidth) { return (false, $"Custom pin size must be at least {BuiltinChipCreator.MinVarBitWidth} bits (1, 4 and 8 are built in)."); }
+			if (a > BuiltinChipCreator.MaxVarBitWidth) { return (false, $"Pin size is limited to {BuiltinChipCreator.MaxVarBitWidth} bits."); }
 			if (PinBitCountsMade.Contains(a)) { return (false, "Pins with this count already exist."); }
 
 			return (true, "");
@@ -317,6 +320,7 @@ namespace DLS.Graphics
 			int bigger = Math.Max(a, b);
 			int smaller = Math.Min(a, b);
 			if (bigger % smaller != 0) { return (false, $"{bigger} / {smaller} isn't an integer."); }
+			if (bigger < BuiltinChipCreator.MinVarBitWidth) { return (false, $"The larger side must be at least {BuiltinChipCreator.MinVarBitWidth} bits (smaller splits/merges are built in)."); }
 
 			return (true, "");
 		}

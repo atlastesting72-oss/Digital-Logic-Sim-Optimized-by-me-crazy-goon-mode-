@@ -362,18 +362,21 @@ namespace DLS.Game
 		{
 			if (rootSimChip != null && rootSimChip.TryGetSubChipFromID(romChip.ID, out SimChip simChip))
 			{
-				if (romChip.ChipType == ChipType.EEPROM_256x16)
+				lock (Simulator.LiveStateLock) // the sim thread reads/writes this state while stepping
 				{
-					// Only the 256 data words: word [256] is the live clock-edge flag owned by the simulation.
-					// Overwriting it with the (stale) saved value could fake a rising edge and trigger a write.
-					uint[] live = simChip.InternalState;
-					uint[] data = romChip.InternalData;
-					int n = Math.Min(EepromDataWords, Math.Min(live.Length, data?.Length ?? 0));
-					for (int i = 0; i < n; i++) live[i] = data[i];
-				}
-				else
-				{
-					simChip.UpdateInternalState(romChip.InternalData);
+					if (romChip.ChipType == ChipType.EEPROM_256x16)
+					{
+						// Only the 256 data words: word [256] is the live clock-edge flag owned by the simulation.
+						// Overwriting it with the (stale) saved value could fake a rising edge and trigger a write.
+						uint[] live = simChip.InternalState;
+						uint[] data = romChip.InternalData;
+						int n = Math.Min(EepromDataWords, Math.Min(live.Length, data?.Length ?? 0));
+						for (int i = 0; i < n; i++) live[i] = data[i];
+					}
+					else
+					{
+						simChip.UpdateInternalState(romChip.InternalData);
+					}
 				}
 				Simulator.NotifyChipInternalStateChanged(simChip);
 			}
@@ -389,7 +392,10 @@ namespace DLS.Game
 			if (!TryGetViewedSubSimChip(eepromChip.ID, out SimChip simChip)) return;
 			uint[] live = simChip.InternalState;
 			int n = Math.Min(EepromDataWords, Math.Min(live.Length, eepromChip.InternalData.Length));
-			for (int i = 0; i < n; i++) eepromChip.InternalData[i] = live[i];
+			lock (Simulator.LiveStateLock) // consistent snapshot (not mid-write by the circuit)
+			{
+				for (int i = 0; i < n; i++) eepromChip.InternalData[i] = live[i];
+			}
 		}
 
 		public void NotifyLEDColourChanged(SubChipInstance ledChip, uint colIndex)
@@ -649,7 +655,9 @@ namespace DLS.Game
 				{
 					if (!stopwatchTotal.IsRunning) stopwatchTotal.Start();
 					Simulator.stepsPerClockTransition = stepsPerClockTransition;
-					Simulator.RunSimulationStep(simChip, inputPins, curAudio.simAudio);
+					// Settle at the current frame instead of running a full step: the edit must not advance time
+					// (otherwise every placed wire/chip ticked the clock once, on top of the configured rate)
+					Simulator.SettleAfterEdit(simChip, inputPins, curAudio.simAudio);
 					lastSteppedRootChip = simChip;
 					if (Simulator.ConsumeHaltRequest())
 					{
@@ -657,8 +665,6 @@ namespace DLS.Game
 						haltedByBreakpoint = true;
 						tickAccumulator = 0;
 					}
-					else if (tickAccumulator >= 1.0) tickAccumulator -= 1.0;
-					lastStepTimestamp = Stopwatch.GetTimestamp();
 					simLastMainThreadSyncFrame = -1; // force immediate UpdateStateFromSim below
 				}
 
@@ -710,7 +716,7 @@ namespace DLS.Game
 
 				Simulator.stepsPerClockTransition = stepsPerClockTransition;
 				DevPinInstance[] curInputs = inputPins;
-				int ticksExecuted = needsImmediateCompileSync ? 1 : 0;
+				int ticksExecuted = 0; // the post-edit settle does not advance simulated time
 
 				if (doSingleStep)
 				{
@@ -859,7 +865,8 @@ namespace DLS.Game
 
 		public void AddNewPinSize(int pinSize)
 		{
-			if (pinSize < 1) return;
+			// Same rule as the loader (CreateVarBuiltins): anything else would vanish on reload
+			if (!BuiltinChipCreator.IsValidVarBitWidth(pinSize)) return;
 			description.CustomPinBitCounts ??= new List<int>();
 			if (description.CustomPinBitCounts.Contains(pinSize)) return;
 			description.CustomPinBitCounts.Add(pinSize);
@@ -889,7 +896,8 @@ namespace DLS.Game
 		public void AddNewMergeSplit(int a, int b)
 		{
 			SplitMergePair pair = new(Math.Max(a, b), Math.Min(a, b));
-			if (pair.Big <= pair.Small) return;
+			if (pair.Big <= pair.Small || pair.Small < 1 || pair.Big % pair.Small != 0) return;
+			if (!BuiltinChipCreator.IsValidVarBitWidth(pair.Big)) return; // loader rule (CreateVarBuiltins)
 			description.SplitMergePairs ??= new List<SplitMergePair>();
 			if (description.SplitMergePairs.Any(p => (p.Big == pair.Big && p.Small == pair.Small) || (p.Big == pair.Small && p.Small == pair.Big))) return;
 			description.SplitMergePairs.Add(pair);

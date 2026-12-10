@@ -37,6 +37,12 @@ namespace DLS.Simulation
 		static double deltaTime;
 		static SimAudio audioState;
 
+		// Held by the sim thread while it steps the compiled netlist (NOT while compiling, so waits stay short: one batch
+		// is bounded to ~2.5 ms). Other threads must take it around read-modify-write edits of live chip InternalState
+		// (RAM / ROM / EEPROM editors): RAM words pack 4 bytes, so an unsynchronized edit and a circuit write to the same
+		// word could silently undo each other.
+		public static readonly object LiveStateLock = new();
+
 		// Modifications to the sim are made from the main thread, but only applied on the sim thread to avoid conflicts
 		static readonly ConcurrentQueue<SimModifyCommand> modificationQueue = new();
 		internal static bool HasPendingModifications => !modificationQueue.IsEmpty;
@@ -252,12 +258,33 @@ namespace DLS.Simulation
 
 			SyncPlayerInputPins(netlist, rootSimChip, inputPins);
 			ulong keyMask = SimKeyboardHelper.CurrentMask;
-			netlist.StepOneTick(simulationFrame, stepsPerClockTransition, keyMask, audioState, trackAudio);
+			lock (LiveStateLock)
+			{
+				netlist.StepOneTick(simulationFrame, stepsPerClockTransition, keyMask, audioState, trackAudio);
+			}
 
 			if (trackAudio) UpdateAudioState();
 
 			// Community-Edit port: lifetime simulation-step counter for the project stats menu
 			if (Project.ActiveProject != null) Project.ActiveProject.description.StepsRanSinceCreated++;
+		}
+
+		// Compile (if needed) and settle the circuit at the CURRENT frame without advancing simulated time.
+		// Used right after a live edit so the UI never shows a dead frame, without the edit itself costing a tick:
+		// a full RunSimulationStep here advanced the clock on every placed wire/chip, so at low tick rates clocks
+		// ran visibly faster than the configured rate while editing. Clock outputs are a pure function of the frame,
+		// so re-evaluating at the same frame only propagates the edit.
+		public static void SettleAfterEdit(SimChip rootSimChip, DevPinInstance[] inputPins, SimAudio audioState)
+		{
+			Simulator.audioState = audioState;
+			EnsureNetlistCompiled(rootSimChip);
+			SimCompiledNetlist netlist = compiledNetlist;
+			SyncPlayerInputPins(netlist, rootSimChip, inputPins);
+			ulong keyMask = SimKeyboardHelper.CurrentMask;
+			lock (LiveStateLock)
+			{
+				netlist.StepOneTick(simulationFrame, stepsPerClockTransition, keyMask, audioState, false);
+			}
 		}
 
 		// Execute multiple simulation steps in a tight batch (amortizes input sync, key snapshot, and audio timing).
@@ -281,7 +308,11 @@ namespace DLS.Simulation
 			ulong keyMask = SimKeyboardHelper.CurrentMask;
 
 			long frame = simulationFrame;
-			int executed = netlist.StepBatch(ref frame, stepsPerClockTransition, keyMask, audioState, stepCount, deadlineTimestamp);
+			int executed;
+			lock (LiveStateLock)
+			{
+				executed = netlist.StepBatch(ref frame, stepsPerClockTransition, keyMask, audioState, stepCount, deadlineTimestamp);
+			}
 			simulationFrame = frame;
 			// One stopwatch read per batch (was one per executed tick: up to 65536 timer reads per batch,
 			// which dominated the cost of quiescent fast-forwarded batches).

@@ -461,7 +461,11 @@ namespace DLS.Graphics
 			pendingBulkOp = op;
 			if (op == PendingBulkOp.RandomizeAll)
 			{
-				pendingRandomSeed = Simulator.NextRandomUInt();
+				// Not Simulator.NextRandomUInt(): that PCG state belongs to the sim thread (unsynchronized from here)
+				lock (Simulator.rng)
+				{
+					pendingRandomSeed = (uint)Simulator.rng.Next() ^ ((uint)Simulator.rng.Next() << 16);
+				}
 			}
 			LoadCurrentPageIntoFields(focusedRowIndex);
 		}
@@ -508,6 +512,16 @@ namespace DLS.Graphics
 
 			if (ramSimChip == null || ramSimChip.InternalState == null) return;
 
+			// The sim thread may be writing this RAM right now (packed 4 bytes/word): hold the live-state lock so a
+			// read-modify-write here can't undo a circuit write to a neighbouring byte, or vice versa.
+			lock (Simulator.LiveStateLock)
+			{
+				ApplyStagedChangesToLiveRamLocked();
+			}
+		}
+
+		static void ApplyStagedChangesToLiveRamLocked()
+		{
 			bool changed = false;
 			if (pendingBulkOp == PendingBulkOp.ZeroAll)
 			{

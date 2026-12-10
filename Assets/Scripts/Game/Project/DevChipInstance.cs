@@ -277,14 +277,14 @@ namespace DLS.Game
 		void AddElement(IMoveable element)
 		{
 			Elements.Add(element);
-			elementByID[element.ID] = element;
+			lock (elementByID) elementByID[element.ID] = element; // read concurrently by the sim thread (TryFindPin)
 			elementsModifiedSinceLastArrayUpdate = true;
 		}
 
 		void RemoveElement(IMoveable element)
 		{
 			elementsModifiedSinceLastArrayUpdate = true;
-			elementByID.Remove(element.ID);
+			lock (elementByID) elementByID.Remove(element.ID);
 			bool success = Elements.Remove(element);
 			Debug.Assert(success, "Trying to delete element that was already deleted?");
 		}
@@ -517,7 +517,12 @@ namespace DLS.Game
 
 		public bool TryFindPin(PinAddress address, out PinInstance pinInstance)
 		{
-			if (elementByID.TryGetValue(address.PinOwnerID, out IMoveable element))
+			// Called from the sim thread (UpdateStateFromSim) while the main thread may add/remove elements:
+			// an unsynchronized Dictionary read during a resize can return garbage, so take the same lock as the writers.
+			IMoveable element;
+			bool found;
+			lock (elementByID) found = elementByID.TryGetValue(address.PinOwnerID, out element);
+			if (found)
 			{
 				if (element is SubChipInstance subchip)
 				{

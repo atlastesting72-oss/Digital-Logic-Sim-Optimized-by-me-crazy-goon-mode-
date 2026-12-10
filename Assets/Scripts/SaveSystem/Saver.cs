@@ -22,7 +22,7 @@ namespace DLS.SaveSystem
 		{
 			projectDescription.LastSaveTime = DateTime.Now;
 			projectDescription.DLSVersion_LastSaved = Main.DLSVersion.ToString();
-			projectDescription.DLSVersion_EarliestCompatible = Main.DLSVersion_EarliestCompatible.ToString();
+			projectDescription.DLSVersion_EarliestCompatible = Main.EarliestCompatibleSaveString; // tagged so upstream DLS refuses cleanly
 
 			Serializer.SerializeToFile(projectDescription, SavePaths.GetProjectDescriptionPath(projectDescription.ProjectName));
 		}

@@ -223,7 +223,7 @@ namespace DLS.Graphics
 			if (pendingClearAll)
 			{
 				// Clear data words only; the clock-edge flag at [256] belongs to the simulation
-				for (int a = 0; a < WordCount; a++)
+				for (int a = 0; a < WordCount && a < eepromSubChip.InternalData.Length; a++)
 				{
 					eepromSubChip.InternalData[a] = 0;
 				}
@@ -231,7 +231,7 @@ namespace DLS.Graphics
 
 			foreach (KeyValuePair<int, uint> kv in stagedEdits)
 			{
-				if (kv.Key >= 0 && kv.Key < WordCount)
+				if (kv.Key >= 0 && kv.Key < WordCount && kv.Key < eepromSubChip.InternalData.Length) // truncated/hand-edited saves
 				{
 					eepromSubChip.InternalData[kv.Key] = kv.Value & 0xFFFFu;
 				}
