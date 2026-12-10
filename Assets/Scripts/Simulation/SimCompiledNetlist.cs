@@ -1058,6 +1058,10 @@ namespace DLS.Simulation
 			ref FlatNode node = ref nodes[nodeIdx];
 			uint[] sigs = signals;
 			uint newVal;
+			// Community-Edit: hi-word tracking for wide ops (CopyWide / MultiDriver-wide). The hi word is
+			// committed in the epilogue below so a hi-only change can still schedule fanout.
+			uint newValHi = 0u;
+			bool hiWritten = false;
 
 			switch (node.Op)
 			{
@@ -1158,7 +1162,8 @@ namespace DLS.Simulation
 					break;
 				case OpCode.CopyWide:
 					newVal = sigs[node.In0];
-					signalsHi[node.OutBase] = signalsHi[node.In0];
+					newValHi = signalsHi[node.In0];
+					hiWritten = true;
 					break;
 				case OpCode.Lut2_1:
 				{
@@ -1254,12 +1259,13 @@ namespace DLS.Simulation
 							driveZeroHi |= driven & ~bits;
 						}
 
-						uint conflictHi = driveOneHi & driveZeroHi;
-						uint allTriHi = (~(driveOneHi | driveZeroHi)) & 0xFFFFu;
-						signalsHi[node.OutBase] = conflictHi == 0
-							? driveOneHi | (allTriHi << 16)
-							: (driveOneHi & ~conflictHi) | (Simulator.NextRandomUInt() & conflictHi) | (allTriHi << 16);
-						if (conflictHi != 0 && conflict == 0) ScheduleNext(nodeIdx);
+					uint conflictHi = driveOneHi & driveZeroHi;
+					uint allTriHi = (~(driveOneHi | driveZeroHi)) & 0xFFFFu;
+					newValHi = conflictHi == 0
+						? driveOneHi | (allTriHi << 16)
+						: (driveOneHi & ~conflictHi) | (Simulator.NextRandomUInt() & conflictHi) | (allTriHi << 16);
+					hiWritten = true;
+					if (conflictHi != 0 && conflict == 0) ScheduleNext(nodeIdx);
 					}
 					break;
 				}
@@ -1905,6 +1911,41 @@ namespace DLS.Simulation
 					ScheduleGatedGroup(sigToGatedGroup[outSig], currentFrontier, alreadyRanNode);
 				}
 			}
+
+			// Community-Edit fix: wide ops (CopyWide / MultiDriver-wide) may change ONLY the hi word.
+			// The lo-gated block above skips fanout entirely when the lo word is unchanged, leaving
+			// downstream nodes reading the stale hi word until the lo word happened to change
+			// ("top bits of wide wires only updated when the bottom half changed"). Commit the hi
+			// word here and schedule fanout explicitly on hi-only changes.
+			if (hiWritten && signalsHi != null && sigIsWide[outSig] && signalsHi[outSig] != newValHi)
+			{
+				signalsHi[outSig] = newValHi;
+				if (oldVal == newVal)
+				{
+					int fStart = node.FanoutStart;
+					int fEnd = node.FanoutEnd;
+					int[] fo = fanoutNodes;
+
+					if ((node.Flags & FlagHasBackEdgeOut) == 0 && alreadyRanNode < 0)
+					{
+						for (int f = fStart; f < fEnd; f++) ScheduleNow(fo[f]);
+					}
+					else
+					{
+						for (int f = fStart; f < fEnd; f++)
+						{
+							int dst = fo[f];
+							if (dst > currentFrontier && dst != alreadyRanNode) ScheduleNow(dst);
+							else ScheduleNext(dst);
+						}
+					}
+
+					if ((node.Flags & FlagHasGatedFanout) != 0)
+					{
+						ScheduleGatedGroup(sigToGatedGroup[outSig], currentFrontier, alreadyRanNode);
+					}
+				}
+			}
 		}
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1935,11 +1976,39 @@ namespace DLS.Simulation
 		}
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		// Hi-word-aware variant used by wide producers (SplitVar/MergeVar). The hi value is stored when
-		// the target signal is wide; scheduling/fanout is handled once by the standard lo write.
+		// Hi-word-aware variant used by wide producers (MergeVar). The hi value is stored when the target
+		// signal is wide. Community-Edit fix: when only the hi word changes (lo unchanged), the standard
+		// lo write early-returns without scheduling fanout — downstream nodes kept the stale hi word until
+		// the lo word happened to change. Schedule the fanout explicitly in that case.
 		void WriteMultiOutputSignal(int sigIdx, uint newVal, uint newValHi, int currentFrontier, int alreadyRanNode)
 		{
-			if (signalsHi != null && sigIsWide[sigIdx]) signalsHi[sigIdx] = newValHi;
+			if (signalsHi == null || !sigIsWide[sigIdx])
+			{
+				WriteMultiOutputSignal(sigIdx, newVal, currentFrontier, alreadyRanNode);
+				return;
+			}
+
+			uint oldLo = signals[sigIdx];
+			uint oldHi = signalsHi[sigIdx];
+			if (oldLo == newVal)
+			{
+				if (oldHi == newValHi) return;
+				signalsHi[sigIdx] = newValHi;
+				int fStart = sigFanoutStart[sigIdx];
+				int fEnd = sigFanoutEnd[sigIdx];
+				int[] fo = fanoutNodes;
+				for (int f = fStart; f < fEnd; f++)
+				{
+					int dst = fo[f];
+					if (dst > currentFrontier && dst != alreadyRanNode) ScheduleNow(dst);
+					else ScheduleNext(dst);
+				}
+				int gIdx = sigToGatedGroup[sigIdx];
+				if (gIdx >= 0) ScheduleGatedGroup(gIdx, currentFrontier, alreadyRanNode);
+				return;
+			}
+
+			signalsHi[sigIdx] = newValHi;
 			WriteMultiOutputSignal(sigIdx, newVal, currentFrontier, alreadyRanNode);
 		}
 
