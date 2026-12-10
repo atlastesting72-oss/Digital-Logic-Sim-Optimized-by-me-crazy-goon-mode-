@@ -458,8 +458,9 @@ namespace DLS.Game
 					{
 						if (devPin.IsInputPin && !updateInputPins) continue;
 
-						if (!simChip.TryGetSimPinFromAddress(devPin.Pin.Address, out SimPin simPin)) continue;
-						devPin.Pin.State = simPin.State;
+					if (!simChip.TryGetSimPinFromAddress(devPin.Pin.Address, out SimPin simPin)) continue;
+					devPin.Pin.State = simPin.State;
+					devPin.Pin.StateHi = simPin.StateHi; // Community-Edit fix: sync bits 16-31 (wide pins showed top bits disconnected)
 
 						if (devPin.IsInputPin || simPin.latestSourceID == -1) continue;
 
@@ -478,8 +479,9 @@ namespace DLS.Game
 						for (int o = 0; o < outPins.Length; o++)
 						{
 							PinInstance subChipOutputPin = outPins[o];
-							if (!simChip.TryGetSimPinFromAddress(subChipOutputPin.Address, out SimPin simPin)) continue;
-							subChipOutputPin.State = simPin.State;
+						if (!simChip.TryGetSimPinFromAddress(subChipOutputPin.Address, out SimPin simPin)) continue;
+						subChipOutputPin.State = simPin.State;
+						subChipOutputPin.StateHi = simPin.StateHi; // Community-Edit fix: sync bits 16-31 (wide pins showed top bits disconnected)
 
 							// If is bus, copy colour from the input source
 							if (isBusOrigin && simChip.TryGetSimPinFromAddress(subChip.InputPins[0].Address, out SimPin simInputPin))
