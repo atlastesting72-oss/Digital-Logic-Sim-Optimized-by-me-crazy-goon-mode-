@@ -46,8 +46,14 @@ namespace DLS.Game
 
 		public Vector2 ForwardDir => faceRight ? Vector2.right : Vector2.left;
 
-		// Community-Edit port: direction the pin points based on which face it is on
-		public Vector2 FacingDir => face == 1 ? Vector2.right : face == 3 ? Vector2.left : face == 2 ? Vector2.down : Vector2.up;
+		// Community-Edit port: direction the pin points based on which face it is on.
+		// Dev pins do not live on a chip face: their connector always points away from the state grid
+		// (right for inputs, left for outputs), so labels and hit areas have to follow that instead of
+		// the subchip face. Previously a dev pin's label was drawn back over its own state grid, which
+		// was most obvious on wide pins where the grid is large.
+		public Vector2 FacingDir => parent is DevPinInstance devPin
+			? devPin.faceDir
+			: face == 1 ? Vector2.right : face == 3 ? Vector2.left : face == 2 ? Vector2.down : Vector2.up;
 
 
 		public Vector2 GetWorldPos()

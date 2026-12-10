@@ -398,6 +398,23 @@ namespace DLS.Simulation
 		}
 
 		// Also used by on-demand View Mode combinational evaluation for LUT-collapsed subchips
+		// State reads/writes in the legacy per-chip traversal must tolerate a description whose
+		// InternalData was empty or truncated (older save, chip created without data, placeholder chip).
+		// Missing words read as 0 and writes are dropped, instead of throwing IndexOutOfRangeException.
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		static uint ReadState(SimChip chip, int index)
+		{
+			uint[] st = chip.InternalState;
+			return st != null && (uint)index < (uint)st.Length ? st[index] : 0u;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		static void WriteState(SimChip chip, int index, uint value)
+		{
+			uint[] st = chip.InternalState;
+			if (st != null && (uint)index < (uint)st.Length) st[index] = value;
+		}
+
 		internal static void ProcessBuiltinChip(SimChip chip)
 		{
 			switch (chip.ChipType)
@@ -423,22 +440,22 @@ namespace DLS.Simulation
 
 					uint inputState = chip.InputPins[0].State;
 					bool pulseInputHigh = PinState.FirstBitHigh(inputState);
-					uint pulseTicksRemaining = chip.InternalState[pulseTicksRemainingIndex];
+					uint pulseTicksRemaining = ReadState(chip, pulseTicksRemainingIndex);
 
 					if (pulseTicksRemaining == 0)
 					{
-						bool isRisingEdge = pulseInputHigh && chip.InternalState[pulseInputOldIndex] == 0;
+						bool isRisingEdge = pulseInputHigh && ReadState(chip, pulseInputOldIndex) == 0;
 						if (isRisingEdge)
 						{
-							pulseTicksRemaining = chip.InternalState[pulseDurationIndex];
-							chip.InternalState[pulseTicksRemainingIndex] = pulseTicksRemaining;
+							pulseTicksRemaining = ReadState(chip, pulseDurationIndex);
+							WriteState(chip, pulseTicksRemainingIndex, pulseTicksRemaining);
 						}
 					}
 
 					uint outputState = PinState.LogicLow;
 					if (pulseTicksRemaining > 0)
 					{
-						chip.InternalState[1]--;
+						WriteState(chip, pulseTicksRemainingIndex, pulseTicksRemaining - 1u);
 						outputState = PinState.LogicHigh;
 					}
 					else if (PinState.GetTristateFlags(inputState) != 0)
@@ -447,7 +464,7 @@ namespace DLS.Simulation
 					}
 
 					chip.OutputPins[0].State = outputState;
-					chip.InternalState[pulseInputOldIndex] = pulseInputHigh ? 1u : 0;
+					WriteState(chip, pulseInputOldIndex, pulseInputHigh ? 1u : 0u);
 
 					break;
 				}
@@ -515,7 +532,7 @@ namespace DLS.Simulation
 				}
 				case ChipType.Key:
 				{
-					bool isHeld = SimKeyboardHelper.KeyIsHeldFast(SimKeyboardHelper.CurrentMask, SimKeyboardHelper.CurrentMaskHi, chip.InternalState[0]);
+					bool isHeld = SimKeyboardHelper.KeyIsHeldFast(SimKeyboardHelper.CurrentMask, SimKeyboardHelper.CurrentMaskHi, ReadState(chip, 0));
 					chip.OutputPins[0].State = isHeld ? PinState.LogicHigh : PinState.LogicLow;
 					break;
 				}
@@ -830,6 +847,23 @@ namespace DLS.Simulation
 			return BuildSimChipRecursive(chipDesc, library, subChipID, internalState, isRoot, collapseCache);
 		}
 
+
+		// Inert stand-in for a subchip whose description is missing from the library, so a broken or
+		// out-of-date save degrades to "this chip does nothing" instead of throwing on load.
+		static SimChip CreateMissingChipPlaceholder(SubChipDescription subchipDesc)
+		{
+			ChipDescription placeholder = new()
+			{
+				Name = string.IsNullOrEmpty(subchipDesc.Name) ? "MISSING" : subchipDesc.Name,
+				ChipType = ChipType.Custom,
+				InputPins = Array.Empty<PinDescription>(),
+				OutputPins = Array.Empty<PinDescription>(),
+				SubChips = Array.Empty<SubChipDescription>(),
+				Wires = Array.Empty<WireDescription>()
+			};
+			return new SimChip(placeholder, subchipDesc.ID, subchipDesc.InternalData, Array.Empty<SimChip>());
+		}
+
 		// Recursively build simulation chip hierarchy.
 		// Non-root custom leaf chips verified as collapsible (pure LUT or transparent DLatch) have their first
 		// instance built normally to verify the template, and all subsequent instances created lazily as shell
@@ -856,7 +890,16 @@ namespace DLS.Simulation
 			for (int i = 0; i < subDescs.Length; i++)
 			{
 				SubChipDescription subchipDesc = subDescs[i];
-				ChipDescription subchipFullDesc = library.GetChipDescription(subchipDesc.Name);
+				if (!library.TryGetChipDescription(subchipDesc.Name, out ChipDescription subchipFullDesc) || subchipFullDesc == null)
+				{
+					// A subchip whose type is missing from the library (save made with a newer version, a chip
+					// deleted after being placed, a typo'd name in a hand-edited file) used to NRE here and
+					// took the whole project down at load time. Substitute an inert placeholder instead:
+					// the chip keeps its position but drives all-disconnected outputs. Load paths report the
+					// missing chip separately (DevChipInstance.LoadFromDescriptionTest already does).
+					subchips[i] = CreateMissingChipPlaceholder(subchipDesc);
+					continue;
+				}
 				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData, false, collapseCache);
 			}
 
@@ -884,7 +927,11 @@ namespace DLS.Simulation
 			for (int i = 0; i < subDescs.Length; i++)
 			{
 				SubChipDescription subchipDesc = subDescs[i];
-				ChipDescription subchipFullDesc = library.GetChipDescription(subchipDesc.Name);
+				if (!library.TryGetChipDescription(subchipDesc.Name, out ChipDescription subchipFullDesc) || subchipFullDesc == null)
+				{
+					subchips[i] = CreateMissingChipPlaceholder(subchipDesc);
+					continue;
+				}
 				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData, false, null);
 			}
 

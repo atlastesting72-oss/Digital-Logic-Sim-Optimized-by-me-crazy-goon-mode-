@@ -323,6 +323,7 @@ namespace DLS.Game
 					if (other.ConnectedWire == wireToDelete)
 					{
 						other.RemoveConnectionDependency();
+						other.NotifyEndpointsMayHaveChanged();
 					}
 				}
 			}

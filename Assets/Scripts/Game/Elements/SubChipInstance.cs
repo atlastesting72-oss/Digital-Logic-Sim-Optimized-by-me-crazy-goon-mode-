@@ -281,18 +281,71 @@ namespace DLS.Game
 						curr.LocalPosY = Mathf.Max(prev.LocalPosY - required, min);
 					}
 				}
+
+				// Both sweeps clamp to the same bounds, so a chip that is too short for its pins ends with
+				// two (or more) pins sitting at exactly the same spot -- the duplicated ones are drawn on
+				// top of a neighbour and cannot be seen or clicked ("every other pin disappeared").
+				// Fall back to spreading the pins evenly over the available span: still too tight, but
+				// every pin stays individually visible and clickable.
+				if (count > 1 && HasCoincidentPins(facePins))
+				{
+					float first = facePins[0].LocalPosY;
+					float last = facePins[count - 1].LocalPosY;
+					float step = (last - first) / (count - 1);
+					if (Mathf.Abs(step) < 0.001f)
+					{
+						// everything collapsed onto one point: use the full span
+						first = -chipSpan / 2 + PinHalfExtent(facePins[0]);
+						last = chipSpan / 2 - PinHalfExtent(facePins[count - 1]);
+						step = (last - first) / (count - 1);
+					}
+
+					for (int i = 0; i < count; i++)
+					{
+						facePins[i].LocalPosY = i == 0 ? first : first + step * i;
+					}
+
+					// Keep them inside the chip after the fallback (clamp only, order is preserved)
+					for (int i = 0; i < count; i++)
+					{
+						float half = PinHalfExtent(facePins[i]);
+						facePins[i].LocalPosY = Mathf.Clamp(facePins[i].LocalPosY, -chipSpan / 2 + half, chipSpan / 2 - half);
+					}
+				}
 			}
+		}
+
+		// True if any two pins on this face share (almost) the same offset along the edge
+		static bool HasCoincidentPins(PinInstance[] facePins)
+		{
+			for (int i = 1; i < facePins.Length; i++)
+			{
+				if (Mathf.Abs(facePins[i].LocalPosY - facePins[i - 1].LocalPosY) < 0.001f) return true;
+			}
+
+			return false;
 		}
 
 		// Half-extent of a pin along the edge it slides on (grid-aligned slot height / 2)
 		static float PinHalfExtent(PinInstance pin) => PinGridHeight(pin.bitCount) * DrawSettings.GridSize / 2;
 
-		// Grid-units tall a pin slot is on the chip edge
+		// Grid-units tall a pin slot is on the chip edge. Single source of truth for both the layout
+		// (here) and the drawn pin body (DevSceneDrawer), so a pin can never be taller than its slot.
 		public static int PinGridHeight(PinBitCount bitCount) => bitCount switch
 		{
 			PinBitCount.Bit1 => 2,
 			PinBitCount.Bit4 => 3,
-			_ => 4
+			_ => DrawSettings.MultiBitPinSlotGridUnits // 8 / 16 / 32 and custom widths (9-32)
+		};
+
+		// Height of the drawn pin body. Always fits inside the slot returned above; wide pins keep the
+		// same footprint instead of growing past their slot into the neighbouring pins.
+		public static float PinBodyHeight(PinBitCount bitCount) => bitCount switch
+		{
+			PinBitCount.Bit1 => DrawSettings.PinHeight1Bit,
+			PinBitCount.Bit4 => DrawSettings.PinHeight4Bit,
+			PinBitCount.Bit8 => DrawSettings.PinHeight8Bit,
+			_ => DrawSettings.PinHeight16Bit // 16 / 32 / custom wire widths share one body height
 		};
 
 		// Community-Edit port (moving pins): raise MinSize to fit pins stacked on all four faces
@@ -400,12 +453,7 @@ namespace DLS.Game
 			int gridY = 0;
 			for (int i = 0; i < pins.Length; i++)
 			{
-				gridY += pins[i].BitCount switch
-				{
-					PinBitCount.Bit1 => 2,
-					PinBitCount.Bit4 => 3,
-					_ => 4
-				};
+				gridY += PinGridHeight(pins[i].BitCount);
 			}
 			return gridY * DrawSettings.GridSize;
 		}
@@ -418,13 +466,7 @@ namespace DLS.Game
 
 			for (int i = 0; i < pins.Length; i++)
 			{
-				PinBitCount pinBitCount = pins[i];
-				int pinGridHeight = pinBitCount switch
-				{
-					PinBitCount.Bit1 => 2,
-					PinBitCount.Bit4 => 3,
-					_ => 4
-				};
+				int pinGridHeight = PinGridHeight(pins[i]);
 
 				pinGridYVals[i] = gridY - pinGridHeight / 2f;
 				gridY -= pinGridHeight;
@@ -526,21 +568,10 @@ namespace DLS.Game
 		}
 
 
-		public static float PinHeightFromBitCount(PinBitCount bitCount)
-		{
-			int width = (int)bitCount;
-			return width switch
-			{
-				1 => DrawSettings.PinRadius * 2,
-				4 => DrawSettings.PinHeight4Bit,
-				8 => DrawSettings.PinHeight8Bit,
-				16 => DrawSettings.PinHeight16Bit,
-				32 => DrawSettings.PinHeight32Bit,
-				// Variable widths (9-32): interpolate between the fixed sizes
-				<= 16 => DrawSettings.PinHeight16Bit,
-				_ => DrawSettings.PinHeight32Bit
-			};
-		}
+		// Height of a subchip pin body. 1-bit pins are dots; every wider pin is drawn exactly as tall as
+		// the slot the layout reserves for it (previously 8/16/32-bit bodies were 0.43/0.56/0.69 tall
+		// inside a 0.5 slot, so a 32-bit pin overlapped the pin above and below it).
+		public static float PinHeightFromBitCount(PinBitCount bitCount) => PinBodyHeight(bitCount);
 
 		// Split chip name into two lines (if contains a space character)
 		static string CreateMultiLineName(string name)

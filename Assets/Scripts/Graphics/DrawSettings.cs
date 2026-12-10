@@ -11,10 +11,22 @@ namespace DLS.Graphics
 		// ---- World draw settings ----
 		public const float GridSize = 0.125f;
 		public const float PinHeight1Bit = 0.185f;
+
+		// ---- Pin geometry: slot and body come from the same table ----
+		// A pin occupies a whole number of grid units on the chip edge ("slot"), and its body is drawn
+		// just inside that slot. 16/32-bit bodies used to be 0.56/0.69 tall inside the 4-unit (0.5) slot
+		// reserved for them, so a wide pin overlapped the pins above and below it on the same edge and the
+		// player could not click the ones in between. Body height is now always <= slot height.
+		public const float PinBodyGap = 0.01f; // seam between two neighbouring pin bodies
+
+		// Per-width pin body heights (all derived from / bounded by the slot above)
 		public const float PinHeight4Bit = 0.3f;
 		public const float PinHeight8Bit = 0.43f;
-		public const float PinHeight16Bit = 0.56f;
-		public const float PinHeight32Bit = 0.69f;
+		public const float PinHeight16Bit = MultiBitPinSlotGridUnits * GridSize - PinBodyGap * 2;
+		public const float PinHeight32Bit = MultiBitPinSlotGridUnits * GridSize - PinBodyGap * 2;
+
+		// Grid units reserved on the chip edge for any pin wider than 4 bits (8 / 16 / 32 and custom widths)
+		public const int MultiBitPinSlotGridUnits = 4;
 		public const float PinRadius = PinHeight1Bit / 2;
 
 		public const FontType FontBold = FontType.JetbrainsMonoBold;

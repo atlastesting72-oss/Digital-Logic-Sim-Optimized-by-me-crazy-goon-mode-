@@ -72,6 +72,12 @@ namespace DLS.Game
 			cachedPointVersion++;
 		}
 
+		// Called on wires that are attached to a wire which has just been given new endpoints (its
+		// connection dependency was removed), and on wires whose own connection info changed. The cached
+		// strand geometry caches the attachment points of both ends, so without this the wire keeps being
+		// drawn to its old endpoint.
+		public void NotifyEndpointsMayHaveChanged() => InvalidateLayoutCache();
+
 		public ConnectionInfo SourceConnectionInfo;
 		public ConnectionInfo TargetConnectionInfo;
 

@@ -307,6 +307,8 @@ namespace DLS.Graphics
 
 			Vector2 labelCentre = new(centreX, parentBounds.Bottom + labelSize.y / 2 - offsetY);
 
+			if (charCount <= 0 || charCount > pin.decimalDisplayCharBuffer.Length) return;
+
 			Draw.Quad(labelCentre, labelSize, new Color(0, 0, 0, 0.17f));
 			Draw.Text(font, pin.decimalDisplayCharBuffer, charCount, FontSizePinLabel, labelCentre, Anchor.TextFirstLineCentre, Color.white);
 		}
@@ -1047,6 +1049,15 @@ namespace DLS.Graphics
 				for (int x = 0; x < stateGridDim.x; x++)
 				{
 					Vector2 pos = topLeft + MultiBitPinStateDisplaySquareSize * new Vector2(x + 0.5f, -(y + 0.5f));
+
+					// Custom widths (9-15, 17-31) do not fill the last row exactly; the spare cell has no
+					// bit behind it. Drawing it produced a phantom square showing bit -1 (a wrap-around
+					// bit via the negative shift), so skip it entirely.
+					if (currBitIndex < 0)
+					{
+						currBitIndex--;
+						continue;
+					}
 
 					// Highlight on hover, toggle on press
 					bool mouseOverStateToggle = InputHelper.MouseInsideBounds_World(pos, squareDisplaySize);

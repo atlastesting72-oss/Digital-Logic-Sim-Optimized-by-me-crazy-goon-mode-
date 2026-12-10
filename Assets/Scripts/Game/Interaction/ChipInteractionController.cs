@@ -755,9 +755,13 @@ namespace DLS.Game
 
 					element.Position = targetPos;
 
-					// Test if is legal position using cached obstacle AABBs
+					// Test if is legal position using cached obstacle AABBs.
+					// Use the *drawn* bounds (selection box), not the bare chip body: a wide pin draws most of
+					// its footprint outside the body (handle + state grid), so testing only the body let a new
+					// element sit on top of an existing one's bit squares. The element then quietly replaced or
+					// hid its neighbour -- "every other pin I added did not appear".
 					bool legal = true;
-					Seb.Types.Bounds2D elemBox = element.BoundingBox;
+					Seb.Types.Bounds2D elemBox = element.SelectionBoundingBox;
 					Seb.Types.Bounds2D[] obs = obstacleBounds;
 					for (int o = 0; o < obs.Length; o++)
 					{
@@ -765,6 +769,25 @@ namespace DLS.Game
 						{
 							legal = false;
 							break;
+						}
+					}
+
+					// Also check against the other elements being placed in the same operation (they are not
+					// in the chip's element list yet, so they are absent from obstacleBounds). Offsets between
+					// them change every frame (mouse + manual spacing), so this test is done live.
+					// Only while placing: when moving an existing group, the elements legitimately overlap
+					// each other's saved layout and must be free to move together.
+					if (legal && isPlacingNewElements && !isDuplicating)
+					{
+						for (int o = 0; o < SelectedElements.Count; o++)
+						{
+							IMoveable other = SelectedElements[o];
+							if (ReferenceEquals(other, element)) continue;
+							if (elemBox.Overlaps(other.SelectionBoundingBox))
+							{
+								legal = false;
+								break;
+							}
 						}
 					}
 
@@ -816,6 +839,10 @@ namespace DLS.Game
 			{
 				if (!allElements[i].IsSelected) obstacleBounds[w++] = allElements[i].BoundingBox;
 			}
+
+			// (Newly placed elements are not in the chip's element list yet; overlaps between the elements
+			// of one placement operation are tested live in UpdatePositionsToMouse instead, because their
+			// offsets change every frame.)
 
 			// Cache wires whose endpoints are both selected
 			movingWires.Clear();
@@ -909,6 +936,10 @@ namespace DLS.Game
 			if (elementToPlace is DevPinInstance devPin) chipType = ChipTypeHelper.GetPinType(devPin.IsInputPin, devPin.BitCount);
 			else chipType = ((SubChipInstance)elementToPlace).ChipType;
 
+			// Starting a fresh multi-placement chain: the offsets of the new elements below the first one
+			// are always re-derived from their live bounding boxes, so a chain can never start out stacked.
+			if (isPlacingNewElements && SelectedElements.Count == 0) itemPlacementCurrVerticalSpacing = 0;
+
 			// Place bus terminus to right of bus origin
 			if (ChipTypeHelper.IsBusTerminusType(chipType) && !isDuplicating)
 			{
@@ -919,7 +950,13 @@ namespace DLS.Game
 			// (unless duplicating elements, in which case their relative positions should be preserved)
 			else if (SelectedElements.Count > 0 && !isDuplicating)
 			{
+				// Drop the new element clear of the previously placed one. The two boxes are centred a
+				// half-height apart, so without a small gap their padded selection boxes touch and the
+				// element is rejected as an illegal (overlapping) position: the player then clicks, the
+				// placement silently fails, and every other pin "does not appear" (most obvious with
+				// tall wide pins, which have much larger boxes than 1-bit pins).
 				float spacing = (elementToPlace.SelectionBoundingBox.Size.y + SelectedElements[^1].SelectionBoundingBox.Size.y) / 2;
+				spacing += DrawSettings.GridSize * 0.5f;
 
 				Vector2 prevElementPos = SelectedElements[^1].MoveStartPosition;
 				// If prev element was bus terminus, we want the midpoint between the bus origin and terminus pair

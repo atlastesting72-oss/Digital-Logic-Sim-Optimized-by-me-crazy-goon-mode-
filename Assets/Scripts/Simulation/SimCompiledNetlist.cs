@@ -4217,12 +4217,12 @@ namespace DLS.Simulation
 				case ChipType.Clock: op = OpCode.Clock; break;
 				case ChipType.Pulse:
 						op = OpCode.Pulse;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, PulseStateWords);
 						stateOwner = sub;
 						break;
 					case ChipType.Key:
 						op = OpCode.Key;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 1);
 						stateOwner = sub;
 						break;
 				case ChipType.Split_4To1Bit: op = OpCode.Split_4To1; break;
@@ -4241,27 +4241,27 @@ namespace DLS.Simulation
 					break;
 					case ChipType.DisplayRGB:
 						op = OpCode.DisplayRGB;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 256 * 2 + 1);
 						stateOwner = sub;
 						break;
 					case ChipType.DisplayRGB_64x64:
 						op = OpCode.DisplayRGB64;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 4096 * 2 + 1);
 						stateOwner = sub;
 						break;
 					case ChipType.DisplayDot:
 						op = OpCode.DisplayDot;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 256 * 2 + 1);
 						stateOwner = sub;
 						break;
 					case ChipType.DisplayDot_128x64:
 						op = OpCode.DisplayDot128;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 256 * 2 + 1);
 						stateOwner = sub;
 						break;
 					case ChipType.dev_Ram_8Bit:
 						op = OpCode.Ram8Bit;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 257);
 						stateOwner = sub;
 						break;
 					case ChipType.Ram_256x8:
@@ -4269,44 +4269,44 @@ namespace DLS.Simulation
 					case ChipType.Ram_128Kx8:
 					case ChipType.Ram_1Mx8:
 						op = OpCode.RamPacked;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, (ChipTypeHelper.GetRamByteCount(sub.ChipType) >> 2) + 1);
 						stateOwner = sub;
 						break;
 					case ChipType.Rom_256x16:
 						op = OpCode.Rom256x16;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 256);
 						stateOwner = sub;
 						break;
 					case ChipType.Rom_4Kx8:
 					case ChipType.Rom_64Kx8:
 						op = OpCode.RomPacked;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, ChipTypeHelper.GetByteRomSize(sub.ChipType) >> 2);
 						stateOwner = sub;
 						break;
 					case ChipType.Keyboard:
 						op = OpCode.Keyboard;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, Math.Max(20, sub.InternalState?.Length ?? 0));
 						stateOwner = sub;
 						break;
 					case ChipType.Rng_8Bit:
 						op = OpCode.Rng8Bit;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 4);
 						stateOwner = sub;
 						break;
 					case ChipType.Halt:
 						op = OpCode.Halt;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 1);
 						stateOwner = sub;
 						break;
 					case ChipType.Button:
 					case ChipType.Toggle:
 						op = OpCode.StateOut; // 1-bit state -> OUT
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 1);
 						stateOwner = sub;
 						break;
 					case ChipType.Const_8Bit:
 						op = OpCode.StateOut; // 8-bit state -> VALUE OUT
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 1);
 						stateOwner = sub;
 						stateOpFlags = 1;
 						break;
@@ -4315,22 +4315,22 @@ namespace DLS.Simulation
 						break;
 					case ChipType.EEPROM_256x16:
 						op = OpCode.Eeprom256x16;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 257);
 						stateOwner = sub;
 						break;
 					case ChipType.RTC:
 						op = OpCode.Rtc;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 1);
 						stateOwner = sub;
 						break;
 					case ChipType.SPS:
 						op = OpCode.Sps;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 2);
 						stateOwner = sub;
 						break;
 					case ChipType.DisplayRGBTouch:
 						op = OpCode.RgbTouch;
-						stateIdx = AddState(sub.InternalState);
+						stateIdx = AddBuiltinState(sub, 256 * 2 + 3);
 						stateOwner = sub;
 						break;
 					default:
@@ -4365,6 +4365,28 @@ namespace DLS.Simulation
 				int idx = internalStates.Count;
 				internalStates.Add(state);
 				return idx;
+			}
+
+			// PULSE state layout: [0] = pulse width in ticks, [1] = ticks remaining, [2] = prev input level.
+			const int PulseStateWords = 3;
+
+			// State regions for these builtins are sized by SimChip's constructor. Chips created by older
+			// saves or by hand-built descriptions can arrive with a missing or truncated InternalData,
+			// which would make the per-op state accesses below throw (IndexOutOfRange / NRE) on the
+			// first simulated tick. Substituting a correctly sized zeroed array keeps those chips inert
+			// (default values) instead of crashing the whole simulation.
+			uint[] SafeState(SimChip chip, int wordCount)
+			{
+				uint[] st = chip.InternalState;
+				if (st != null && st.Length >= wordCount) return st;
+				uint[] padded = new uint[wordCount];
+				if (st != null && st.Length > 0) Array.Copy(st, padded, st.Length);
+				return padded;
+			}
+
+			int AddBuiltinState(SimChip chip, int wordCount)
+			{
+				return AddState(SafeState(chip, wordCount));
 			}
 
 			int ResolveSignal(SimPin pin)

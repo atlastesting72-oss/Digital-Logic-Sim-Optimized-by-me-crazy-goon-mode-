@@ -37,22 +37,31 @@ namespace DLS.Game
 
 			// Calculate layout info
 			faceDir = new Vector2(IsInputPin ? 1 : -1, 0);
-			StateGridDimensions = BitCount switch
-			{
-				PinBitCount.Bit1 => new Vector2Int(1, 1),
-				PinBitCount.Bit4 => new Vector2Int(2, 2),
-				PinBitCount.Bit8 => new Vector2Int(4, 2),
-				// Community-Edit polish: wide pins use a wide 2-row layout (16-bit -> 8x2, 32-bit -> 16x2)
-				PinBitCount.Bit16 => new Vector2Int(8, 2),
-				PinBitCount.Bit32 => new Vector2Int(16, 2),
-				// Variable widths (9-32): 2-row grid, columns sized to fit
-				_ => new Vector2Int(((int)BitCount + 1) / 2, 2)
-			};
-			StateGridSize = BitCount switch
-			{
-				PinBitCount.Bit1 => Vector2.one * (DevPinStateDisplayRadius * 2 + DevPinStateDisplayOutline * 2),
-				_ => (Vector2)StateGridDimensions * MultiBitPinStateDisplaySquareSize + Vector2.one * DevPinStateDisplayOutline
-			};
+			StateGridDimensions = DimensionsForBitCount((int)BitCount);
+			StateGridSize = BitCount == PinBitCount.Bit1
+				? Vector2.one * (DevPinStateDisplayRadius * 2 + DevPinStateDisplayOutline * 2)
+				: (Vector2)StateGridDimensions * MultiBitPinStateDisplaySquareSize + Vector2.one * DevPinStateDisplayOutline;
+		}
+
+		// Grid dimensions (bits laid out MSB-first, row-major) for a pin of the given width.
+		// Kept in one place so the chip layout can reserve the right amount of vertical space.
+		// 1-bit: single dot. Everything wider: 2 rows, square-ish columns.
+		//   4 -> 2x2, 8 -> 4x2, 16 -> 8x2, 32 -> 16x2, odd widths -> 2 rows with a partly filled last row.
+		public static Vector2Int DimensionsForBitCount(int bitCount)
+		{
+			if (bitCount <= 1) return new Vector2Int(1, 1);
+			int rows = 2;
+			int cols = (bitCount + rows - 1) / rows;
+			return new Vector2Int(cols, rows);
+		}
+
+		// Height (world units) of the drawn state grid / handle for a given bit count. Every wider-than-1
+		// pin uses a 2-row grid, so this is the same for 4/8/16/32-bit pins; it is the vertical space the
+		// dev pin occupies on the canvas.
+		public static float VisualHeightForBitCount(PinBitCount bitCount)
+		{
+			if (bitCount == PinBitCount.Bit1) return DevPinStateDisplayRadius * 2 + DevPinStateDisplayOutline * 2;
+			return DimensionsForBitCount((int)bitCount).y * MultiBitPinStateDisplaySquareSize + DevPinStateDisplayOutline;
 		}
 
 		public Vector2 HandlePosition => Position;
