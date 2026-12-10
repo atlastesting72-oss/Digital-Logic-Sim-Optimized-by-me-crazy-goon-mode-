@@ -43,14 +43,19 @@ namespace DLS.Game
 			PinState.SetAllDisconnected(ref State);
 			PinState.SetAllDisconnectedHi(ref StateHi);
 
-			// Player-input words (dev pins only) must start all-disconnected too. They are what the
-			// state grid draws for a dev pin (GetStateCol reads them instead of State/StateHi), and
-			// nothing but ToggleState ever writes them. Left at the C# default of 0 they mean
-			// "all 16 bits driven LOW", so a freshly placed / fully unconnected wide pin painted its
-			// whole grid as OFF instead of grey. The lo word was masked for years because
-			// GetBitTristatedValue ignores tri flags on 1-bit pins, so only the hi word (bits 16-31)
-			// showed it clearly; both halves are initialised here for the same reason.
-			PinState.SetAllDisconnected(ref PlayerInputState);
+			// Player-input words (dev pins only): the LOW word must start as DRIVEN LOW, not
+			// disconnected. A dev input pin is something the player drives, and a fresh one reads
+			// LOW -- that is what upstream does (it simply leaves these fields at the C# default of
+			// 0, which in this packing means "all 16 bits driven LOW"). Initialising them to
+			// all-disconnected instead made GetStateCol return StateDisconnectedCol, i.e. Color.black,
+			// so every newly placed input pin and every wire leaving it drew BLACK instead of the
+			// low-state colour. Do not "fix" this to disconnected again.
+			PinState.Set(ref PlayerInputState, 0u);
+
+			// The HIGH word is different: bits 16-31 of a wide input have no meaningful "driven low"
+			// default, and leaving it at 0 was the original bug (a fresh 17-32 bit input painted its
+			// top row as OFF instead of disconnected). Only the pads are marked disconnected, which
+			// leaves bits 16-31 reporting disconnected without flagging bit 0's whole half.
 			PinState.SetAllDisconnectedHi(ref PlayerInputStateHi);
 		}
 

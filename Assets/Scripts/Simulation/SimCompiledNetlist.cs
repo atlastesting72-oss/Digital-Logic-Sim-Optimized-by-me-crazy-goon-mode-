@@ -2889,8 +2889,15 @@ namespace DLS.Simulation
 					}
 				}
 
+				// Include the three sentinel signals (0 = disconnected, 1 = low, 2 = high) in this scan.
+				// A wide dev output pin wired straight to a constant belongs to one of them, so starting
+				// at s = 3 missed it and left signalsHi null for the whole netlist -- which silently
+				// disabled every hi word: StateHi reads fell through to the "no high word" branch (so the
+				// top row of the pin and its wires could never show the real value) and
+				// SetRootInputSignalHi returned immediately, so bits 16-31 of a wide input could not be
+				// driven at all. Those signals are only marked wide, never indexed in signalsHi.
 				bool hasWideSignals = false;
-				for (int s = 3; s < sigCount; s++)
+				for (int s = 0; s < sigCount; s++)
 				{
 					if (sigWidth[s] > 16) { hasWideSignals = true; break; }
 				}
