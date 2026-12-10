@@ -10,12 +10,35 @@ namespace DLS.SaveSystem
 	{
 		public static ShortcutSettings LoadShortcutSettings() // Community-Edit port
 		{
-			if (File.Exists(SavePaths.ShortcutSettingsPath))
+			ShortcutSettings defaults = ShortcutSettings.Default();
+			if (!File.Exists(SavePaths.ShortcutSettingsPath)) return defaults;
+
+			try
 			{
 				string shortcutsString = File.ReadAllText(SavePaths.ShortcutSettingsPath);
-				return Serializer.DeserializeShortcutSettings(shortcutsString);
+				return FillMissingShortcuts(Serializer.DeserializeShortcutSettings(shortcutsString), defaults);
 			}
-			return ShortcutSettings.Default();
+			catch (Exception e)
+			{
+				UnityEngine.Debug.LogWarning("Failed to load shortcut settings, using defaults: " + e.Message);
+				return defaults;
+			}
+		}
+
+		// A shortcuts file from an older build (missing newer fields) or a corrupt one deserializes with null
+		// Shortcut entries; KeyboardShortcuts.Triggered(null) then threw every frame, and the broken settings were
+		// immediately saved back. Fill every missing entry from the defaults.
+		static ShortcutSettings FillMissingShortcuts(ShortcutSettings loaded, ShortcutSettings defaults)
+		{
+			object boxed = loaded; // box so FieldInfo.SetValue mutates this copy of the struct
+			foreach (System.Reflection.FieldInfo field in typeof(ShortcutSettings).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+			{
+				if (field.FieldType == typeof(Shortcut) && field.GetValue(boxed) == null)
+				{
+					field.SetValue(boxed, field.GetValue(defaults));
+				}
+			}
+			return (ShortcutSettings)boxed;
 		}
 
 		public static AppSettings LoadAppSettings()

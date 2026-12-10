@@ -62,40 +62,43 @@ namespace DLS.Game
 
 		static bool Triggered(Shortcut shortcut)
 		{
+			if (shortcut == null) return false; // missing entry in an old/corrupt settings file (Loader also fills these)
+
 			if (shortcut.ForbiddenModifier == ShortcutModifier.None && shortcut.AlternativeKeyCode == KeyCode.None && shortcut.AlternativeModifier == ShortcutModifier.None)
 			{
-				return ModifierHeld(shortcut.Modifier)() && InputHelper.IsKeyDownThisFrame(shortcut.KeyCode);
+				return ModifierHeld(shortcut.Modifier) && InputHelper.IsKeyDownThisFrame(shortcut.KeyCode);
 			}
 
-			bool modifier = ModifierHeld(shortcut.Modifier)();
-			bool alternativeModifier = ModifierHeld(shortcut.AlternativeModifier, false)();
-			bool forbiddenModifier = ModifierHeld(shortcut.ForbiddenModifier, false)();
+			bool modifier = ModifierHeld(shortcut.Modifier);
+			bool alternativeModifier = ModifierHeld(shortcut.AlternativeModifier, false);
+			bool forbiddenModifier = ModifierHeld(shortcut.ForbiddenModifier, false);
 			bool keys = InputHelper.IsKeyDownThisFrame(shortcut.KeyCode) ||
 			(shortcut.AlternativeKeyCode == KeyCode.None ? false : InputHelper.IsKeyDownThisFrame(shortcut.AlternativeKeyCode));
 
 			return (modifier || alternativeModifier) && !forbiddenModifier && keys;
 		}
 
-		static Func<bool> ModifierHeld(ShortcutModifier modifier, bool isStandardModifier = true)
+		// Evaluated directly (was a Func<bool> factory: every shortcut poll allocated a closure, dozens per frame)
+		static bool ModifierHeld(ShortcutModifier modifier, bool isStandardModifier = true)
 		{
 			switch (modifier)
 			{
 				case ShortcutModifier.None:
-					return () => isStandardModifier;
+					return isStandardModifier;
 				case ShortcutModifier.Ctrl:
-					return () => InputHelper.CtrlIsHeld && !(InputHelper.ShiftIsHeld || InputHelper.AltIsHeld);
+					return InputHelper.CtrlIsHeld && !(InputHelper.ShiftIsHeld || InputHelper.AltIsHeld);
 				case ShortcutModifier.Shift:
-					return () => InputHelper.ShiftIsHeld && !(InputHelper.CtrlIsHeld || InputHelper.AltIsHeld);
+					return InputHelper.ShiftIsHeld && !(InputHelper.CtrlIsHeld || InputHelper.AltIsHeld);
 				case ShortcutModifier.Alt:
-					return () => InputHelper.AltIsHeld && !(InputHelper.CtrlIsHeld || InputHelper.ShiftIsHeld);
+					return InputHelper.AltIsHeld && !(InputHelper.CtrlIsHeld || InputHelper.ShiftIsHeld);
 				case ShortcutModifier.CtrlAndShift:
-					return () => InputHelper.CtrlIsHeld && InputHelper.ShiftIsHeld && !InputHelper.AltIsHeld;
+					return InputHelper.CtrlIsHeld && InputHelper.ShiftIsHeld && !InputHelper.AltIsHeld;
 				case ShortcutModifier.CtrlShiftAlt:
-					return () => InputHelper.CtrlIsHeld && InputHelper.ShiftIsHeld && InputHelper.AltIsHeld;
+					return InputHelper.CtrlIsHeld && InputHelper.ShiftIsHeld && InputHelper.AltIsHeld;
 				case ShortcutModifier.RightAlt:
-					return () => InputHelper.RightAltIsHeld && !(InputHelper.CtrlIsHeld || InputHelper.ShiftIsHeld);
+					return InputHelper.RightAltIsHeld && !(InputHelper.CtrlIsHeld || InputHelper.ShiftIsHeld);
 				default:
-					return () => false;
+					return false;
 			}
 		}
 	}

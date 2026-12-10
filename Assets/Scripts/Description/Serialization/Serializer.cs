@@ -31,8 +31,57 @@ namespace DLS.Description
 		{
 			string dir = Path.GetDirectoryName(path);
 			if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-			using StreamWriter streamWriter = new(path, false, Encoding.UTF8, 16384);
-			SerializeToTextWriter(obj, streamWriter);
+
+			// Serialize into a temp file first, then swap it in. Streaming straight into the target truncated it before
+			// writing began, so an exception mid-serialization (or a crash) left a half-written, unloadable save.
+			string tmpPath = path + ".tmp";
+			try
+			{
+				// No BOM (Encoding.UTF8 writes EF BB BF): matches upstream output and keeps files readable by external JSON tools
+				using (StreamWriter streamWriter = new(tmpPath, false, new UTF8Encoding(false), 16384))
+				{
+					SerializeToTextWriter(obj, streamWriter);
+				}
+			}
+			catch
+			{
+				TryDelete(tmpPath);
+				throw;
+			}
+
+			ReplaceFile(tmpPath, path);
+		}
+
+		static void ReplaceFile(string tmpPath, string path)
+		{
+			if (!File.Exists(path))
+			{
+				File.Move(tmpPath, path);
+				return;
+			}
+
+			try
+			{
+				File.Replace(tmpPath, path, null); // atomic where the filesystem supports it
+			}
+			catch (Exception e) when (e is PlatformNotSupportedException or IOException or UnauthorizedAccessException)
+			{
+				// Filesystems without replace support: the complete new file already exists, so a copy is still safe
+				File.Copy(tmpPath, path, true);
+				TryDelete(tmpPath);
+			}
+		}
+
+		static void TryDelete(string path)
+		{
+			try
+			{
+				if (File.Exists(path)) File.Delete(path);
+			}
+			catch
+			{
+				// best effort: a stray .tmp file is harmless (chips are loaded by name, never by directory scan)
+			}
 		}
 
 		static JsonSerializerSettings CreateSerializationSettings()

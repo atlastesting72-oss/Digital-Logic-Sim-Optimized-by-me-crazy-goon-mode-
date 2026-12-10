@@ -37,6 +37,12 @@ namespace DLS.Simulation
 		static double deltaTime;
 		static SimAudio audioState;
 
+		// Held by the sim thread while it steps the compiled netlist (NOT while compiling, so waits stay short: one batch
+		// is bounded to ~2.5 ms). Other threads must take it around read-modify-write edits of live chip InternalState
+		// (RAM / ROM / EEPROM editors): RAM words pack 4 bytes, so an unsynchronized edit and a circuit write to the same
+		// word could silently undo each other.
+		public static readonly object LiveStateLock = new();
+
 		// Modifications to the sim are made from the main thread, but only applied on the sim thread to avoid conflicts
 		static readonly ConcurrentQueue<SimModifyCommand> modificationQueue = new();
 		internal static bool HasPendingModifications => !modificationQueue.IsEmpty;
@@ -168,9 +174,11 @@ namespace DLS.Simulation
 		public static void SetButtonPressed(SimChip buttonChip, bool pressed)
 		{
 			if (buttonChip == null || buttonChip.ChipType != ChipType.Button) return;
+			uint[] st = buttonChip.InternalState;
+			if (st.Length < 2) return;
 			uint newVal = pressed ? 1u : 0u;
-			if (buttonChip.InternalState[0] == newVal) return;
-			buttonChip.InternalState[0] = newVal;
+			if (st[1] == newVal) return; // [1] = pressed; [0] is the colour index
+			st[1] = newVal;
 			NotifyChipInternalStateChanged(buttonChip);
 		}
 
@@ -202,9 +210,9 @@ namespace DLS.Simulation
 		public static uint StepsPerSecond => cachedStepsPerSecond;
 		public static uint StepsPerClockStat => cachedStepsPerClock;
 
-		static void UpdateSpeedStats()
+		static void UpdateSpeedStats(long ticks = 1)
 		{
-			spsWindowTicks++;
+			spsWindowTicks += ticks;
 			cachedStepsPerClock = (uint)Math.Max(stepsPerClockTransition, 0);
 			long nowMs = spsStopwatch.ElapsedMilliseconds;
 			long window = nowMs - spsWindowStartMs;
@@ -250,12 +258,33 @@ namespace DLS.Simulation
 
 			SyncPlayerInputPins(netlist, rootSimChip, inputPins);
 			ulong keyMask = SimKeyboardHelper.CurrentMask;
-			netlist.StepOneTick(simulationFrame, stepsPerClockTransition, keyMask, audioState, trackAudio);
+			lock (LiveStateLock)
+			{
+				netlist.StepOneTick(simulationFrame, stepsPerClockTransition, keyMask, audioState, trackAudio);
+			}
 
 			if (trackAudio) UpdateAudioState();
 
 			// Community-Edit port: lifetime simulation-step counter for the project stats menu
 			if (Project.ActiveProject != null) Project.ActiveProject.description.StepsRanSinceCreated++;
+		}
+
+		// Compile (if needed) and settle the circuit at the CURRENT frame without advancing simulated time.
+		// Used right after a live edit so the UI never shows a dead frame, without the edit itself costing a tick:
+		// a full RunSimulationStep here advanced the clock on every placed wire/chip, so at low tick rates clocks
+		// ran visibly faster than the configured rate while editing. Clock outputs are a pure function of the frame,
+		// so re-evaluating at the same frame only propagates the edit.
+		public static void SettleAfterEdit(SimChip rootSimChip, DevPinInstance[] inputPins, SimAudio audioState)
+		{
+			Simulator.audioState = audioState;
+			EnsureNetlistCompiled(rootSimChip);
+			SimCompiledNetlist netlist = compiledNetlist;
+			SyncPlayerInputPins(netlist, rootSimChip, inputPins);
+			ulong keyMask = SimKeyboardHelper.CurrentMask;
+			lock (LiveStateLock)
+			{
+				netlist.StepOneTick(simulationFrame, stepsPerClockTransition, keyMask, audioState, false);
+			}
 		}
 
 		// Execute multiple simulation steps in a tight batch (amortizes input sync, key snapshot, and audio timing).
@@ -279,9 +308,15 @@ namespace DLS.Simulation
 			ulong keyMask = SimKeyboardHelper.CurrentMask;
 
 			long frame = simulationFrame;
-			int executed = netlist.StepBatch(ref frame, stepsPerClockTransition, keyMask, audioState, stepCount, deadlineTimestamp);
+			int executed;
+			lock (LiveStateLock)
+			{
+				executed = netlist.StepBatch(ref frame, stepsPerClockTransition, keyMask, audioState, stepCount, deadlineTimestamp);
+			}
 			simulationFrame = frame;
-			for (int i = 0; i < executed; i++) UpdateSpeedStats();
+			// One stopwatch read per batch (was one per executed tick: up to 65536 timer reads per batch,
+			// which dominated the cost of quiescent fast-forwarded batches).
+			if (executed > 0) UpdateSpeedStats(executed);
 			canDynamicReorderThisFrame = (frame % 100L) == 0L;
 
 			if (trackAudio) UpdateAudioState();
@@ -413,6 +448,24 @@ namespace DLS.Simulation
 		{
 			uint[] st = chip.InternalState;
 			if (st != null && (uint)index < (uint)st.Length) st[index] = value;
+		}
+
+		// Bit idx (0-31) of a wide packed pin value (lo word = bits 0-15, hi word = bits 16-31; each word is 16 value + 16 tri bits)
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		static uint ReadWideBit(uint lo, uint hi, int idx, out uint tri)
+		{
+			uint word = idx < 16 ? lo : hi;
+			int k = idx & 15;
+			tri = (word >> (k + 16)) & 1u;
+			return (word >> k) & 1u;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		static void WriteWideBit(ref uint lo, ref uint hi, int idx, uint bit, uint tri)
+		{
+			int k = idx & 15;
+			if (idx < 16) lo |= (bit << k) | (tri << (k + 16));
+			else hi |= (bit << k) | (tri << (k + 16));
 		}
 
 		internal static void ProcessBuiltinChip(SimChip chip)
@@ -813,6 +866,50 @@ namespace DLS.Simulation
 				case ChipType.Const_High:
 				{
 					chip.OutputPins[0].State = PinState.LogicHigh;
+					break;
+				}
+				// Variable-width split/merge (MSB-first groups, same layout as the compiled SplitVar/MergeVar ops).
+				// Needed for View Mode re-evaluation of LUT-collapsed chips that contain these splitters.
+				case ChipType.Split_Var:
+				{
+					SimPin inPin = chip.InputPins[0];
+					SimPin[] outs = chip.OutputPins;
+					if (outs.Length == 0) break;
+					int big = inPin.BitCount;
+					int small = outs[0].BitCount;
+					for (int i = 0; i < outs.Length; i++)
+					{
+						int loBit = big - (i + 1) * small;
+						uint oLo = 0u, oHi = small > 16 ? 0u : PinState.AllDisconnectedHi;
+						for (int b = 0; b < small; b++)
+						{
+							uint bit = ReadWideBit(inPin.State, inPin.StateHi, loBit + b, out uint tri);
+							WriteWideBit(ref oLo, ref oHi, b, bit, tri);
+						}
+						outs[i].State = oLo;
+						outs[i].StateHi = oHi;
+					}
+					break;
+				}
+				case ChipType.Merge_Var:
+				{
+					SimPin[] ins = chip.InputPins;
+					SimPin outPin = chip.OutputPins[0];
+					if (ins.Length == 0) break;
+					int big = outPin.BitCount;
+					int small = ins[0].BitCount;
+					uint oLo = 0u, oHi = big > 16 ? 0u : PinState.AllDisconnectedHi;
+					for (int i = 0; i < ins.Length; i++)
+					{
+						int loBit = big - (i + 1) * small;
+						for (int b = 0; b < small; b++)
+						{
+							uint bit = ReadWideBit(ins[i].State, ins[i].StateHi, b, out uint tri);
+							WriteWideBit(ref oLo, ref oHi, loBit + b, bit, tri);
+						}
+					}
+					outPin.State = oLo;
+					outPin.StateHi = oHi;
 					break;
 				}
 				case ChipType.Buzzer:

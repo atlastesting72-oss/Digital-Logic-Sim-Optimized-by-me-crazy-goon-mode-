@@ -203,7 +203,14 @@ namespace DLS.Simulation
 				InternalState = new uint[wordCount + 1];
 				RandomizePackedRam(InternalState);
 			}
-			else if (ChipType is ChipType.Button or ChipType.Toggle or ChipType.Const_8Bit)
+			else if (ChipType == ChipType.Button)
+			{
+				// [0] = colour index (persisted, edited via the colour menu), [1] = pressed (live, set by the UI).
+				// These used to share word 0, so picking an odd colour drove the output HIGH and pressing wiped the colour.
+				InternalState = new uint[2];
+				if (internalState is { Length: > 0 }) InternalState[0] = internalState[0];
+			}
+			else if (ChipType is ChipType.Toggle or ChipType.Const_8Bit)
 			{
 				// Single-word persistent state (button colour index / toggle default / constant value)
 				InternalState = new uint[1];
@@ -263,6 +270,15 @@ namespace DLS.Simulation
 			{
 				// 0 = prevHalt (rising-edge breakpoint trigger)
 				InternalState = new uint[1];
+			}
+			else if (ChipType == ChipType.Key)
+			{
+				InternalState = new uint[1];
+				if (internalState is { Length: > 0 }) InternalState[0] = internalState[0];
+				// Legacy saves stored the binding as an uppercase ASCII char ('A'-'Z' = 65-90), which is not a Unity
+				// KeyCode (letters are 97-122). SubChipInstance converts this only for the chip being edited; KEY chips
+				// nested inside other custom chips are built straight from library descriptions and never fired.
+				if (InternalState[0] >= 65 && InternalState[0] <= 90) InternalState[0] += 32;
 			}
 			else if (ChipType == ChipType.Const_Low)
 			{
@@ -684,6 +700,7 @@ namespace DLS.Simulation
 					if (removeTargetPin.numInputConnections == 0)
 					{
 						PinState.SetAllDisconnected(ref removeTargetPin.State);
+						PinState.SetAllDisconnectedHi(ref removeTargetPin.StateHi);
 						removeTargetPin.latestSourceID = -1;
 						removeTargetPin.latestSourceParentChipID = -1;
 						if (targetChip != null) removeTargetPin.parentChip.numConnectedInputs--;

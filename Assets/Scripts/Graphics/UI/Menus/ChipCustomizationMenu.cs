@@ -188,7 +188,9 @@ namespace DLS.Graphics
 			nameDisplayWheelState.index = (int)ChipSaveMenu.ActiveCustomizeDescription.NameLocation;
 
 			// Init layout mode from the viewed chip (Community-Edit port, moving pins)
-			isCustomLayout = Project.ActiveProject.ViewedChip.HasCustomLayout;
+			// Use the pending customize state, not the last-saved chip: otherwise re-entering CUSTOMIZE before saving
+			// showed "Default" and the next CONFIRM wrote HasCustomLayout = false, discarding the confirmed layout.
+			isCustomLayout = ChipSaveMenu.ActiveCustomizeChip.HasCustomLayout;
 			WheelSelectorState layoutWheelState = UI.GetWheelSelectorState(ID_LayoutOptions);
 			layoutWheelState.index = isCustomLayout ? 1 : 0;
 		}

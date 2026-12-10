@@ -409,6 +409,14 @@ namespace DLS.Game
 			DuplicateElements(SelectedElements);
 		}
 
+		// Remove a single element from the selection, keeping IsSelected and SelectedElements in sync
+		public void Deselect(IMoveable element)
+		{
+			if (element == null || !element.IsSelected) return;
+			element.IsSelected = false;
+			SelectedElements.Remove(element);
+		}
+
 		public void Select(IMoveable element, bool addToCurrentSelection = true)
 		{
 			ExitWireEditMode();
@@ -756,12 +764,12 @@ namespace DLS.Game
 					element.Position = targetPos;
 
 					// Test if is legal position using cached obstacle AABBs.
-					// Use the *drawn* bounds (selection box), not the bare chip body: a wide pin draws most of
-					// its footprint outside the body (handle + state grid), so testing only the body let a new
-					// element sit on top of an existing one's bit squares. The element then quietly replaced or
-					// hid its neighbour -- "every other pin I added did not appear".
+					// BoundingBox already spans a dev pin's whole drawn footprint (handle -> state grid -> pin), so it is
+					// used on BOTH sides (as upstream). The selection box is the same box plus padding: testing a padded
+					// box against unpadded obstacles silently demanded extra clearance, so tightly packed layouts
+					// became "invalid" as soon as anything was nudged.
 					bool legal = true;
-					Seb.Types.Bounds2D elemBox = element.SelectionBoundingBox;
+					Seb.Types.Bounds2D elemBox = element.BoundingBox;
 					Seb.Types.Bounds2D[] obs = obstacleBounds;
 					for (int o = 0; o < obs.Length; o++)
 					{
@@ -784,7 +792,7 @@ namespace DLS.Game
 						{
 							IMoveable other = SelectedElements[o];
 							if (ReferenceEquals(other, element)) continue;
-							if (elemBox.Overlaps(other.SelectionBoundingBox))
+							if (elemBox.Overlaps(other.BoundingBox))
 							{
 								legal = false;
 								break;

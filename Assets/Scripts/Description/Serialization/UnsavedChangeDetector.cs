@@ -22,8 +22,12 @@ namespace DLS.Description
 			if (a.ChipType != b.ChipType) return false;
 			if (!VecApprox(a.Size, b.Size)) return false;
 			if (!ColorApprox(a.Colour, b.Colour)) return false;
-			if (!PinsEqual(a.InputPins, b.InputPins)) return false;
-			if (!PinsEqual(a.OutputPins, b.OutputPins)) return false;
+			// face / LocalOffset only mean something for custom layouts (SubChipInstance ignores them otherwise).
+			// Comparing them unconditionally flagged every chip from an upstream-format save (face missing -> 0,
+			// rebuilt description -> 1/3) as having unsaved changes.
+			bool compareLayout = a.HasCustomLayout || b.HasCustomLayout;
+			if (!PinsEqual(a.InputPins, b.InputPins, compareLayout)) return false;
+			if (!PinsEqual(a.OutputPins, b.OutputPins, compareLayout)) return false;
 			if (!SubChipsEqual(a.SubChips, b.SubChips)) return false;
 			if (!WiresEqual(a.Wires, b.Wires)) return false;
 			if (!DisplaysEqual(a.Displays, b.Displays)) return false;
@@ -39,7 +43,7 @@ namespace DLS.Description
 		static bool ColorApprox(Color a, Color b) =>
 			FloatApprox(a.r, b.r) && FloatApprox(a.g, b.g) && FloatApprox(a.b, b.b);
 
-		static bool PinsEqual(PinDescription[] a, PinDescription[] b)
+		static bool PinsEqual(PinDescription[] a, PinDescription[] b, bool compareLayout)
 		{
 			if (ReferenceEquals(a, b)) return true;
 			if (a == null || b == null || a.Length != b.Length) return false;
@@ -51,7 +55,7 @@ namespace DLS.Description
 				if (pa.ID != pb.ID || pa.BitCount != pb.BitCount || pa.Colour != pb.Colour || pa.ValueDisplayMode != pb.ValueDisplayMode) return false;
 				if (!string.Equals(pa.Name, pb.Name, StringComparison.Ordinal)) return false;
 				if (!VecApprox(pa.Position, pb.Position)) return false;
-				if (pa.face != pb.face || !FloatApprox(pa.LocalOffset, pb.LocalOffset)) return false; // Community-Edit port (moving pins)
+				if (compareLayout && (pa.face != pb.face || !FloatApprox(pa.LocalOffset, pb.LocalOffset))) return false; // Community-Edit port (moving pins)
 			}
 			return true;
 		}

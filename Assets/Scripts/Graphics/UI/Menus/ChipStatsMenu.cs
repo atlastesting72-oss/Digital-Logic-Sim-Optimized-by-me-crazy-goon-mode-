@@ -123,26 +123,49 @@ namespace DLS.Graphics
 			return uses;
 		}
 
-		// Transitive usage: expanded instance count of this chip across the whole library hierarchy
+		// Transitive usage: how many instances of this chip exist when every top-level custom chip (one not used inside
+		// any other chip) is fully expanded. (This used to count the leaf chips INSIDE the selected chip instead, so
+		// builtins always showed 0.) Counting only top-level chips avoids counting a chip's definition and its
+		// placements twice.
 		static long GetChipUsesTotal()
 		{
-			Dictionary<string, long> expandedCounts = new();
-			CountChipExpanded(Project.ActiveProject.chipLibrary.GetChipDescription(chip), expandedCounts, 0);
-			return expandedCounts.TryGetValue(chip, out long count) ? count : 0;
-		}
-
-		static long CountChipExpanded(ChipDescription chip, Dictionary<string, long> expandedCounts, int depth)
-		{
-			if (chip == null || depth > 100) return 1;
-			if (expandedCounts.TryGetValue(chip.Name, out long cached)) return cached;
-
-			long count = 0;
-			foreach (SubChipDescription sub in chip.SubChips)
+			ChipLibrary library = Project.ActiveProject.chipLibrary;
+			HashSet<string> usedAsSubchip = new(ChipDescription.NameComparer);
+			foreach (ChipDescription c in library.allChips)
 			{
-				count += IsCustomSubChip(sub.Name) ? CountChipExpanded(Project.ActiveProject.chipLibrary.GetChipDescription(sub.Name), expandedCounts, depth + 1) : 1;
+				if (c?.SubChips == null) continue;
+				foreach (SubChipDescription s in c.SubChips) usedAsSubchip.Add(s.Name);
 			}
 
-			expandedCounts[chip.Name] = count;
+			Dictionary<string, long> memo = new(ChipDescription.NameComparer);
+			HashSet<string> path = new(ChipDescription.NameComparer);
+			long total = 0;
+			foreach (ChipDescription c in library.allChips)
+			{
+				if (c == null || c.ChipType != ChipType.Custom || usedAsSubchip.Contains(c.Name)) continue;
+				total += CountOccurrences(c, memo, path);
+			}
+			return total;
+		}
+
+		// Number of instances of the selected chip inside the full expansion of 'container' (memoized, cycle-safe)
+		static long CountOccurrences(ChipDescription container, Dictionary<string, long> memo, HashSet<string> path)
+		{
+			if (memo.TryGetValue(container.Name, out long cached)) return cached;
+			if (!path.Add(container.Name)) return 0; // corrupt self-referencing chip: don't recurse forever
+
+			long count = 0;
+			foreach (SubChipDescription sub in container.SubChips)
+			{
+				if (ChipDescription.NameMatch(sub.Name, chip)) count++;
+				else if (IsCustomSubChip(sub.Name) && Project.ActiveProject.chipLibrary.TryGetChipDescription(sub.Name, out ChipDescription subDesc) && subDesc != null)
+				{
+					count += CountOccurrences(subDesc, memo, path);
+				}
+			}
+
+			path.Remove(container.Name);
+			memo[container.Name] = count;
 			return count;
 		}
 

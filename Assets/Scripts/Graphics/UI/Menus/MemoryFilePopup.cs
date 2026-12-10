@@ -363,7 +363,9 @@ namespace DLS.Graphics
 			{
 				if (asIntelHex)
 				{
-					ok = MemoryFileIO.ExportIntelHexWords16(fullPath, readWord16Callback, capacityItems, littleEndian, true, out writtenBytes, out err);
+					// Complete image (no zero-row skipping / trailing trim): imports overlay only the addresses present in the
+					// file, so a sparse export could not restore zeroed bytes on re-import
+					ok = MemoryFileIO.ExportIntelHexWords16(fullPath, readWord16Callback, capacityItems, littleEndian, false, out writtenBytes, out err);
 				}
 				else
 				{
@@ -375,7 +377,8 @@ namespace DLS.Graphics
 			{
 				if (asIntelHex)
 				{
-					ok = MemoryFileIO.ExportIntelHexBytes(fullPath, readByteCallback, capacityItems, true, out writtenBytes, out err);
+					// Complete image so export -> edit -> import round-trips exactly (see the 16-bit case above)
+					ok = MemoryFileIO.ExportIntelHexBytes(fullPath, readByteCallback, capacityItems, false, out writtenBytes, out err);
 				}
 				else
 				{
