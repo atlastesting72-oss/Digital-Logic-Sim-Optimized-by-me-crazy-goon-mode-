@@ -777,7 +777,8 @@ namespace DLS.Game
 					// them change every frame (mouse + manual spacing), so this test is done live.
 					// Only while placing: when moving an existing group, the elements legitimately overlap
 					// each other's saved layout and must be free to move together.
-					if (legal && isPlacingNewElements && !isDuplicating)
+					// (the field, not StartPlacing's parameter -- this runs on a different call path)
+					if (legal && isPlacingNewElements && !newElementsAreDuplicatedElements)
 					{
 						for (int o = 0; o < SelectedElements.Count; o++)
 						{

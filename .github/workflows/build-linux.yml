@@ -99,6 +99,25 @@ jobs:
           tar -czf "$OUT_FILE" -C "$BUILD_DIR" .
           ls -lh "$OUT_FILE"
 
+      # --- Diagnostic: surface the actual Unity error when the build fails ---
+      - name: Show Unity errors on failure
+        if: failure()
+        continue-on-error: true
+        run: |
+          echo "===== compile errors (if any) ====="
+          grep -rInE "error CS[0-9]+" Logs 2>/dev/null | head -50 || echo "no C# compile errors found in Logs/"
+          echo "===== Unity error / exception lines ====="
+          grep -rInE "^(Error|error|Exception|Aborting|BuildFailed|Assertion)|Error building|executeMethod|Scripts have compiler errors|NullReferenceException" Logs 2>/dev/null | head -80 || true
+          echo "===== library / package resolution problems ====="
+          grep -rInE "Package Manager|Failed to resolve|Unable to resolve|com\.unity|cannot be found|Could not" Logs 2>/dev/null | head -40 || true
+          echo "===== tails of the editor logs ====="
+          for f in Logs/Editor.log Logs/AssetImportWorker0.log; do
+            if [ -f "$f" ]; then
+              echo "----- last 120 lines of $f -----"
+              tail -n 120 "$f"
+            fi
+          done
+
       - name: Upload Linux build artifact
         uses: actions/upload-artifact@v4
         with:
