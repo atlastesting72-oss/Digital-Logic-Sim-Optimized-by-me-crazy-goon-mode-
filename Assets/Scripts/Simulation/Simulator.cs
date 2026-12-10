@@ -844,7 +844,11 @@ namespace DLS.Simulation
 		{
 			Dictionary<string, bool> collapseCache = new Dictionary<string, bool>(ChipDescription.NameComparer);
 			bool isRoot = subChipID == -1;
-			return BuildSimChipRecursive(chipDesc, library, subChipID, internalState, isRoot, collapseCache);
+			// Guards against a chip whose description (directly or through a chain of subchips) contains
+			// itself: without this the builder recurses until the stack overflows, which kills the
+			// process with no warning and no way to recover. Hand-edited/corrupted saves can do this.
+			HashSet<string> buildPath = new HashSet<string>(ChipDescription.NameComparer);
+			return BuildSimChipRecursive(chipDesc, library, subChipID, internalState, isRoot, collapseCache, buildPath);
 		}
 
 
@@ -869,8 +873,24 @@ namespace DLS.Simulation
 		// instance built normally to verify the template, and all subsequent instances created lazily as shell
 		// SimChips (external pins only). This saves 4x-10x memory and GC overhead inside large RAM/CPU designs;
 		// internal subchips are materialized transparently if ever inspected in View Mode.
-		static SimChip BuildSimChipRecursive(ChipDescription chipDesc, ChipLibrary library, int subChipID, uint[] internalState, bool isRoot, Dictionary<string, bool> collapseCache)
+		static SimChip BuildSimChipRecursive(ChipDescription chipDesc, ChipLibrary library, int subChipID, uint[] internalState, bool isRoot, Dictionary<string, bool> collapseCache, HashSet<string> buildPath = null)
 		{
+			// Recursion guard. A custom chip already on the current build path means the project
+			// contains a reference cycle (SELF contains SELF, or A -> B -> A). Report it once and
+			// substitute an inert placeholder instead of overflowing the stack.
+			bool named = chipDesc.ChipType == ChipType.Custom && !string.IsNullOrEmpty(chipDesc.Name);
+			if (named && buildPath != null && !buildPath.Add(chipDesc.Name))
+			{
+				ReportCycleOnce(chipDesc.Name);
+				return CreateMissingChipPlaceholder(new SubChipDescription
+				{
+					ID = subChipID,
+					Name = chipDesc.Name,
+					InternalData = internalState ?? Array.Empty<uint>()
+				});
+			}
+			try
+			{
 			bool canCheckLazy = !isRoot
 				&& collapseCache != null
 				&& chipDesc.ChipType == ChipType.Custom
@@ -900,7 +920,7 @@ namespace DLS.Simulation
 					subchips[i] = CreateMissingChipPlaceholder(subchipDesc);
 					continue;
 				}
-				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData, false, collapseCache);
+				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData, false, collapseCache, buildPath);
 			}
 
 			SimChip simChip = new(chipDesc, subChipID, internalState, subchips);
@@ -916,11 +936,32 @@ namespace DLS.Simulation
 			}
 
 			return simChip;
+			}
+			finally
+			{
+				if (named && buildPath != null) buildPath.Remove(chipDesc.Name);
+			}
+		}
+
+		static bool cycleReportedOnce;
+
+		// One console line per session: a cycle otherwise produces thousands of placeholders and
+		// each one would log, drowning the log and adding load time to an already broken project.
+		static void ReportCycleOnce(string chipName)
+		{
+			if (cycleReportedOnce) return;
+			cycleReportedOnce = true;
+			Console.Error.WriteLine($"[sim] Chip reference cycle detected at '{chipName}' -- the recursive " +
+				$"reference was replaced with an inert placeholder. This project's chip descriptions reference " +
+				$"themselves (directly or indirectly) and may be corrupt.");
 		}
 
 		// Populate internal subchips and wires of a single lazily deferred SimChip (e.g. on View Mode entry)
 		internal static void MaterializeLazySubChips(SimChip target, ChipDescription chipDesc, ChipLibrary library)
 		{
+			// Same cycle guard as the builder: View Mode materialisation recurses through the same
+			// hierarchy, so a cyclic project would overflow the stack here too.
+			HashSet<string> buildPath = new HashSet<string>(ChipDescription.NameComparer);
 			SubChipDescription[] subDescs = chipDesc.SubChips;
 			SimChip[] subchips = subDescs.Length == 0 ? Array.Empty<SimChip>() : new SimChip[subDescs.Length];
 
@@ -932,7 +973,7 @@ namespace DLS.Simulation
 					subchips[i] = CreateMissingChipPlaceholder(subchipDesc);
 					continue;
 				}
-				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData, false, null);
+				subchips[i] = BuildSimChipRecursive(subchipFullDesc, library, subchipDesc.ID, subchipDesc.InternalData, false, null, buildPath);
 			}
 
 			target.SubChips = subchips;

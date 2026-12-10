@@ -2106,14 +2106,17 @@ namespace DLS.Simulation
 			for (int i = 0; i < ins.Length; i++)
 			{
 				ins[i].Pin.State = sigs[ins[i].Signal];
-				ins[i].Pin.StateHi = ins[i].SignalHi >= 0 ? signalsHi[ins[i].SignalHi] : 0u;
+				// A -1 SignalHi means "this signal carries no high word" (16-bit or narrower).
+				// That word must read as ALL DISCONNECTED (0xFFFF0000), not 0: 0 means "all 16 bits
+				// driven LOW", so an unconnected / narrow pin drew its top row as OFF on wide pins.
+				ins[i].Pin.StateHi = (signalsHi != null && ins[i].SignalHi >= 0) ? signalsHi[ins[i].SignalHi] : PinState.AllDisconnectedHi;
 			}
 
 			PinSyncBinding[] outs = sync.OutputAndSubchipPins;
 			for (int i = 0; i < outs.Length; i++)
 			{
 				outs[i].Pin.State = sigs[outs[i].Signal];
-				outs[i].Pin.StateHi = outs[i].SignalHi >= 0 ? signalsHi[outs[i].SignalHi] : 0u;
+				outs[i].Pin.StateHi = (signalsHi != null && outs[i].SignalHi >= 0) ? signalsHi[outs[i].SignalHi] : PinState.AllDisconnectedHi;
 			}
 
 			ColorSyncBinding[] cols = sync.ColorBindings;
@@ -2186,7 +2189,7 @@ namespace DLS.Simulation
 				{
 					int s = kv.Value;
 					kv.Key.State = sigs[s];
-					kv.Key.StateHi = wide[s] ? sigsHi[s] : 0u;
+					kv.Key.StateHi = (sigsHi != null && wide[s]) ? sigsHi[s] : PinState.AllDisconnectedHi;
 				}
 			}
 		}

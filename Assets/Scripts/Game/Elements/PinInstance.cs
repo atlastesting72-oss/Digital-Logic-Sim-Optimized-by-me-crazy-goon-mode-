@@ -42,6 +42,16 @@ namespace DLS.Game
 			LocalPosY = desc.LocalOffset; // Community-Edit port (moving pins): restore saved edge offset
 			PinState.SetAllDisconnected(ref State);
 			PinState.SetAllDisconnectedHi(ref StateHi);
+
+			// Player-input words (dev pins only) must start all-disconnected too. They are what the
+			// state grid draws for a dev pin (GetStateCol reads them instead of State/StateHi), and
+			// nothing but ToggleState ever writes them. Left at the C# default of 0 they mean
+			// "all 16 bits driven LOW", so a freshly placed / fully unconnected wide pin painted its
+			// whole grid as OFF instead of grey. The lo word was masked for years because
+			// GetBitTristatedValue ignores tri flags on 1-bit pins, so only the hi word (bits 16-31)
+			// showed it clearly; both halves are initialised here for the same reason.
+			PinState.SetAllDisconnected(ref PlayerInputState);
+			PinState.SetAllDisconnectedHi(ref PlayerInputStateHi);
 		}
 
 		public Vector2 ForwardDir => faceRight ? Vector2.right : Vector2.left;
