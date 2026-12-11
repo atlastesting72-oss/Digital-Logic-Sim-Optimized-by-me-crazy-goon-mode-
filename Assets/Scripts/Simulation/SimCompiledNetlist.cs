@@ -1410,7 +1410,8 @@ namespace DLS.Simulation
 					int count = big / small;
 					int ob = node.OutBase;
 					uint lo = sigs[node.In0];
-					uint hi = (signalsHi != null && sigIsWide[node.In0]) ? signalsHi[node.In0] : 0u;
+					// No hi word -> bits 16-31 are disconnected, not driven LOW (0 would mean "all driven LOW")
+					uint hi = (signalsHi != null && sigIsWide[node.In0]) ? signalsHi[node.In0] : PinState.AllDisconnectedHi;
 					uint smallMask = (1u << small) - 1u;
 					for (int i = 0; i < count; i++)
 					{
@@ -2191,6 +2192,8 @@ namespace DLS.Simulation
 				foreach (KeyValuePair<SimPin, int> kv in pinToSignal)
 				{
 					kv.Key.State = sigs[kv.Value];
+					// No wide signals in this netlist: clear any stale hi word so it can't seed the next compile
+					kv.Key.StateHi = PinState.AllDisconnectedHi;
 				}
 			}
 			else
@@ -2907,7 +2910,7 @@ namespace DLS.Simulation
 				// disabled every hi word: StateHi reads fell through to the "no high word" branch (so the
 				// top row of the pin and its wires could never show the real value) and
 				// SetRootInputSignalHi returned immediately, so bits 16-31 of a wide input could not be
-				// driven at all. Those signals are only marked wide, never indexed in signalsHi.
+				// driven at all. Their hi words are fixed constants below, never seeded from pin state.
 				bool hasWideSignals = false;
 				for (int s = 0; s < sigCount; s++)
 				{
@@ -2922,12 +2925,21 @@ namespace DLS.Simulation
 					finalSigIsWide = new bool[sigCount];
 					for (int s = 0; s < sigCount; s++) finalSigIsWide[s] = sigWidth[s] > 16;
 
-					// Seed hi words from the pins mapped to each wide signal
+					// Seed hi words from the pins mapped to each wide signal.
+					// The sentinels (0 = disconnected, 1 = low, 2 = high) are constants with no producer node,
+					// so nothing would ever correct a seeded value. Seeding them from pins let a stale StateHi
+					// (e.g. a pass-through pin left over after its driving wire was deleted) become the hi word
+					// of SignalDisconnected; FlushAllSignalsToSimChips then wrote it back into every undriven pin,
+					// so bits 16-31 of every disconnected wide wire/bus/output stuck at the old value (usually LOW)
+					// while bits 0-15 (constant initialSignals[0] = Disconnected) correctly read disconnected.
 					foreach (KeyValuePair<SimPin, int> kv in pinSignal)
 					{
 						int s = kv.Value;
-						if (finalSigIsWide[s]) finalSignalsHi[s] = kv.Key.StateHi;
+						if (s > SignalHigh && finalSigIsWide[s]) finalSignalsHi[s] = kv.Key.StateHi;
 					}
+					finalSignalsHi[SignalDisconnected] = PinState.AllDisconnectedHi;
+					finalSignalsHi[SignalLow] = 0u;  // driven LOW (matches PinState.LogicLow lo word)
+					finalSignalsHi[SignalHigh] = 0u; // only bit 0 is high; bits 16-31 driven LOW
 
 					// Tag surviving wide nodes
 					for (int n = 0; n < nodeCount; n++)

@@ -925,6 +925,7 @@ namespace DLS.Simulation
 					if (ChipTypeHelper.IsBusOriginType(chip.ChipType))
 					{
 						chip.OutputPins[0].State = chip.InputPins[0].State;
+						chip.OutputPins[0].StateHi = chip.InputPins[0].StateHi; // bits 16-31 of wide buses
 					}
 
 					break;
